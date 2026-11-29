@@ -689,28 +689,31 @@ fn a_for_each_node_counts_its_own_quorum() {
     }]);
 }
 
-/// A join that meets a loop's exit and a branch that skips the loop fires only
-/// when the loop exits in generation 0. It is warned about, not refused: it
-/// works for a loop that does not iterate, and nothing else can express the
-/// wait yet.
+/// A join that meets a loop's exit and a path that skips the loop, when no
+/// fan-out starts both, fires only when the loop exits in generation 0. It is
+/// warned about, not refused: it works for a loop that does not iterate.
 #[test]
 fn a_join_across_generations_is_a_warning() {
-    let build = |join: JoinPolicy| {
+    // Without a fan-out the two paths start from two entries, so nothing
+    // matches the loop's exit with the side path once the loop has iterated.
+    let build = |join: JoinPolicy, split: bool| {
         let mut b = GraphBuilder::new();
         let scope = ScopeId::new(0);
-        let start = b.add_step("start", scope, NOOP);
         let plan = b.add_step("plan", scope, NOOP);
         let work = b.add_step("work", scope, NOOP);
         let side = b.add_step("side", scope, NOOP);
         let report = b.add_step("report", scope, NOOP);
-        b.fan_out(start, &[plan, side]);
+        if split {
+            let start = b.add_step("start", scope, NOOP);
+            b.fan_out(start, &[plan, side]);
+        }
         ir::sequential_for_each(&mut b, plan, work, work, report, 10);
         b.link(side, report);
         b.set_join(report, join);
         (b.build(), report, work, side)
     };
 
-    let (graph, report, work, side) = build(JoinPolicy::All);
+    let (graph, report, work, side) = build(JoinPolicy::All, false);
     let checked = ir::check(&graph);
     assert!(checked.is_ok(), "{:?}", checked.errors);
     assert_eq!(checked.warnings, vec![
@@ -725,14 +728,24 @@ fn a_join_across_generations_is_a_warning() {
 
     // A quorum of two needs both sides, so it waits the same way.
     assert_eq!(
-        ir::check(&build(JoinPolicy::Quorum { n: 2 }).0)
+        ir::check(&build(JoinPolicy::Quorum { n: 2 }, false).0)
             .warnings
             .len(),
         1
     );
     // `Any`, and a quorum either side reaches alone, can fire in every generation.
     for join in [JoinPolicy::Any, JoinPolicy::Quorum { n: 1 }] {
-        assert!(ir::check(&build(join).0).warnings.is_empty(), "{join:?}");
+        assert!(
+            ir::check(&build(join, false).0).warnings.is_empty(),
+            "{join:?}"
+        );
+    }
+    // Branches of one fan-out meet whatever the loop did.
+    for join in [JoinPolicy::All, JoinPolicy::Quorum { n: 2 }] {
+        assert!(
+            ir::check(&build(join, true).0).warnings.is_empty(),
+            "{join:?}"
+        );
     }
 }
 

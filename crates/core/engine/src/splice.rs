@@ -753,6 +753,7 @@ pub(crate) fn apply_prepared_splice(
     });
 
     for seed in prepared.seeds {
+        state.inherit_seed_lineage(prepared.owner, seed.edge);
         queue.push_back(Event::TokenEmitted {
             token: Token::seeded(seed.edge, seed.generation, seed.payload),
         });
