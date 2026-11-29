@@ -13,12 +13,13 @@
 //! driver still owed.
 
 use std::collections::BTreeMap;
+use std::mem;
 
 use ir::{FiringId, Graph};
 
 use crate::apply::apply;
-use crate::event::{Command, DecisionId};
-use crate::log::EventLog;
+use crate::event::{Command, DecisionId, Event};
+use crate::log::{EventLog, EventOrigin, EventRecord};
 use crate::state::EngineState;
 
 /// Replay a log against the graph the run started from.
@@ -89,16 +90,62 @@ pub struct ResumePoint {
 /// not re-forwarded; the resumed step waits again and the host re-sends what
 /// its own store says is outstanding.
 pub fn resume(graph: Graph, log: &EventLog) -> Result<ResumePoint, ReplayMismatch> {
-    let mut last_start: BTreeMap<FiringId, Command> = BTreeMap::new();
-    let mut last_retry: BTreeMap<FiringId, Command> = BTreeMap::new();
-    let state = replay_with(graph, log, |commands| {
-        for command in commands {
-            match &command {
+    let mut replay = Replay::new(graph);
+    for event in log.external_events() {
+        replay.apply(event.clone());
+    }
+    verify_prefix(log, &replay.state.log)?;
+    Ok(replay.resume_point())
+}
+
+/// A replay that can be continued: the state after the records replayed so
+/// far, and the last `StartStep` and `ScheduleRetry` of each firing, which is
+/// all [`resume`] reads from the command stream.
+///
+/// A caller that keeps a long log can keep this too, and extend it by the
+/// records appended since instead of replaying the whole log again. The result
+/// is the one a full replay gives, because replay is this same fold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replay {
+    state:      EngineState,
+    last_start: BTreeMap<FiringId, Command>,
+    last_retry: BTreeMap<FiringId, Command>,
+}
+
+impl Replay {
+    /// Nothing replayed yet.
+    pub fn new(graph: Graph) -> Self {
+        Self {
+            state:      EngineState::new(graph),
+            last_start: BTreeMap::new(),
+            last_retry: BTreeMap::new(),
+        }
+    }
+
+    /// [`verify_replay`], keeping what a continuation needs.
+    pub fn verified(graph: Graph, log: &EventLog) -> Result<Self, ReplayMismatch> {
+        let mut replay = Self::new(graph);
+        replay.extend(log.records())?;
+        Ok(replay)
+    }
+
+    /// The state after every record replayed so far.
+    pub fn state(&self) -> &EngineState {
+        &self.state
+    }
+
+    /// Apply one external event, as replay feeds it, and return its commands.
+    pub fn apply(&mut self, event: Event) -> Vec<Command> {
+        let state = mem::replace(&mut self.state, EngineState::new(Graph::default()));
+        let (next, commands) = apply(state, event);
+        self.state = next;
+        for command in &commands {
+            match command {
                 Command::StartStep(resolved) => {
-                    last_start.insert(resolved.id(), command);
+                    self.last_start.insert(resolved.id(), command.clone());
                 }
                 Command::ScheduleRetry { firing, .. } => {
-                    last_retry.insert(*firing, command);
+                    self.last_retry.insert(*firing, command.clone());
                 }
                 // Everything else is reconciled from the final state (scopes)
                 // or deliberately not re-issued (deliveries).
@@ -111,54 +158,94 @@ pub fn resume(graph: Graph, log: &EventLog) -> Result<ResumePoint, ReplayMismatc
                 | Command::FinishExecution { .. } => {}
             }
         }
-    });
-    verify_prefix(log, &state.log)?;
+        commands
+    }
 
-    let mut pending: Vec<Command> = state
-        .held_scopes()
-        .map(|scope| Command::AcquireScope { scope })
-        .collect();
-    pending.extend(
-        state
-            .pending_admissions()
-            .map(|(decision_id, _)| Command::Admit { decision_id }),
-    );
-    pending.extend(
-        state
-            .pending_routings()
-            .map(|routing| Command::ResolveRouting {
-                decision_id:     DecisionId::route(routing.firing, routing.attempt),
-                restart_allowed: routing.restart_allowed,
-                groups:          routing.groups.clone(),
-            }),
-    );
-    let mut redispatched = Vec::new();
-    for firing in state.live_firings() {
-        if state.is_awaiting_admission(firing.id) {
-            continue;
-        }
-        if firing.awaiting_retry {
-            let retry = last_retry
-                .get(&firing.id)
-                .cloned()
-                .expect("an awaiting-retry firing has a ScheduleRetry; apply is deterministic");
-            pending.push(retry);
-        } else {
-            let start = last_start
-                .get(&firing.id)
-                .cloned()
-                .expect("a live firing has a StartStep; apply is deterministic");
-            if !firing.cancelling {
-                redispatched.push(firing.id);
+    /// Replay the stored records that follow the ones already replayed, and
+    /// check them as [`verify_replay`] does: the regenerated records must equal
+    /// them byte for byte, and no more. `records` starts at the next sequence
+    /// number and ends on a whole host event. On a mismatch the replay is left
+    /// part-applied; drop it.
+    pub fn extend(&mut self, records: &[EventRecord]) -> Result<(), ReplayMismatch> {
+        let start = self.state.log.len();
+        let mismatch = |replay: &Self, first_divergence| ReplayMismatch {
+            original_records: start + records.len(),
+            replayed_records: replay.state.log.len(),
+            first_divergence,
+        };
+        for (offset, record) in records.iter().enumerate() {
+            if record.seq != (start + offset) as u64 {
+                return Err(mismatch(self, Some(record.seq)));
             }
-            pending.push(start);
+            if record.origin == EventOrigin::External {
+                self.apply(record.event.clone());
+            }
+        }
+        let rebuilt = &self.state.log.records()[start.min(self.state.log.len())..];
+        for (original, regenerated) in records.iter().zip(rebuilt) {
+            let original_bytes = serde_json::to_vec(original).expect("a record always encodes");
+            let regenerated_bytes =
+                serde_json::to_vec(regenerated).expect("a record always encodes");
+            if original_bytes != regenerated_bytes {
+                return Err(mismatch(self, Some(original.seq)));
+            }
+        }
+        if rebuilt.len() != records.len() {
+            return Err(mismatch(self, None));
+        }
+        Ok(())
+    }
+
+    /// What [`resume`] answers for the records replayed so far.
+    pub fn resume_point(&self) -> ResumePoint {
+        let state = &self.state;
+        let mut pending: Vec<Command> = state
+            .held_scopes()
+            .map(|scope| Command::AcquireScope { scope })
+            .collect();
+        pending.extend(
+            state
+                .pending_admissions()
+                .map(|(decision_id, _)| Command::Admit { decision_id }),
+        );
+        pending.extend(
+            state
+                .pending_routings()
+                .map(|routing| Command::ResolveRouting {
+                    decision_id:     DecisionId::route(routing.firing, routing.attempt),
+                    restart_allowed: routing.restart_allowed,
+                    groups:          routing.groups.clone(),
+                }),
+        );
+        let mut redispatched = Vec::new();
+        for firing in state.live_firings() {
+            if state.is_awaiting_admission(firing.id) {
+                continue;
+            }
+            if firing.awaiting_retry {
+                let retry =
+                    self.last_retry.get(&firing.id).cloned().expect(
+                        "an awaiting-retry firing has a ScheduleRetry; apply is deterministic",
+                    );
+                pending.push(retry);
+            } else {
+                let start = self
+                    .last_start
+                    .get(&firing.id)
+                    .cloned()
+                    .expect("a live firing has a StartStep; apply is deterministic");
+                if !firing.cancelling {
+                    redispatched.push(firing.id);
+                }
+                pending.push(start);
+            }
+        }
+        ResumePoint {
+            state: state.clone(),
+            pending,
+            redispatched,
         }
     }
-    Ok(ResumePoint {
-        state,
-        pending,
-        redispatched,
-    })
 }
 
 /// The loaded log must be a byte-prefix of the regenerated one. Byte-wise per
