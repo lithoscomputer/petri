@@ -313,17 +313,20 @@ fn on_token(
     }
     // The branches of one fan-out, and the clones of one `for_each` expansion,
     // meet at their join whatever loops each took: the join waits in the latest
-    // generation among them.
+    // generation among them. A graph that asks for generation-only joins keeps
+    // the original rule, so a log recorded under it replays as recorded.
     let mut token = token;
-    let join = state
-        .graph
-        .node(target)
-        .map_or(JoinPolicy::Any, |node| node.join);
-    if state.split_already_joined(target, join, &token) {
-        return;
-    }
-    if let Some(generation) = state.split_join_generation(target, join, &token) {
-        token.generation = generation;
+    if !state.graph.joins_by_generation_only() {
+        let join = state
+            .graph
+            .node(target)
+            .map_or(JoinPolicy::Any, |node| node.join);
+        if state.split_already_joined(target, join, &token) {
+            return;
+        }
+        if let Some(generation) = state.split_join_generation(target, join, &token) {
+            token.generation = generation;
+        }
     }
     let key = (target, token.generation);
     // `Any` fires on the first token; later same-generation tokens are dropped.

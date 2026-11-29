@@ -1116,7 +1116,34 @@ impl<S> Graph<S> {
         self.params.insert(SmolStr::new(name), value);
         self
     }
+
+    /// Keep the original join rule for a run: a join matches tokens of one
+    /// generation only ([`GENERATION_ONLY_JOINS_PARAM`]). A host sets this on a
+    /// graph whose log was recorded before branches of one fan-out, and the
+    /// clones of one `for_each`, were matched across generations, so that log
+    /// replays as it was recorded.
+    #[must_use]
+    pub fn with_generation_only_joins(self) -> Self {
+        self.with_param(GENERATION_ONLY_JOINS_PARAM, Value::Bool(true))
+    }
+
+    /// Whether this graph's run matches join tokens by generation only
+    /// ([`GENERATION_ONLY_JOINS_PARAM`]). Off unless set.
+    pub fn joins_by_generation_only(&self) -> bool {
+        self.params
+            .get(GENERATION_ONLY_JOINS_PARAM)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
 }
+
+/// The run parameter that keeps the original join rule. By default an `All` or
+/// `Quorum` join matches the branches of one fan-out, and the clones of one
+/// `for_each`, whatever loops each took, and fires in the latest generation
+/// among them. With this set to `true` a join matches tokens of one generation
+/// only, so a log recorded under that rule replays unchanged. Replaying such a
+/// log under the default rule can diverge.
+pub const GENERATION_ONLY_JOINS_PARAM: &str = "generation_only_joins";
 
 impl Graph {
     /// Rewrite `JoinPolicy::Quorum { n: 1 }` to `Any` on every loop head.

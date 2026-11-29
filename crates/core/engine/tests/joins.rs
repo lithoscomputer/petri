@@ -156,7 +156,7 @@ fn generations_partition_the_join() {
 /// of stranding both tokens (the coder lab's o3 and o4 ended this way).
 #[test]
 fn fan_out_arms_that_loop_a_different_number_of_times_still_join() {
-    let run = |a_loops: i64, b_loops: i64| {
+    let run = |a_loops: i64, b_loops: i64, generation_only: bool| {
         let mut b = GraphBuilder::new();
         let scope = ir::ScopeId::new(0);
         let start = b.add_step("start", scope, NOOP);
@@ -199,7 +199,10 @@ fn fan_out_arms_that_loop_a_different_number_of_times_still_join() {
         ]);
         b.set_join(join, JoinPolicy::All);
         b.link(join, end);
-        let graph = b.build();
+        let mut graph = b.build();
+        if generation_only {
+            graph = graph.with_generation_only_joins();
+        }
         validate(&graph).expect("valid");
 
         let mut h = Harness::new(graph).respond_with(|info| match info.base.as_str() {
@@ -212,7 +215,7 @@ fn fan_out_arms_that_loop_a_different_number_of_times_still_join() {
     };
 
     for (a_loops, b_loops) in [(2, 0), (0, 3), (1, 1), (3, 4)] {
-        let (status, h) = run(a_loops, b_loops);
+        let (status, h) = run(a_loops, b_loops, false);
         let shape = format!("arm a loops {a_loops} times, arm b {b_loops}");
         assert_eq!(status, RunStatus::Success, "{shape}");
         assert_eq!(
@@ -241,6 +244,31 @@ fn fan_out_arms_that_loop_a_different_number_of_times_still_join() {
             "{shape}: the join fires in the later arm's generation"
         );
     }
+    // A graph that asks for generation-only joins keeps the original rule, so a
+    // log recorded under it replays as recorded: arms that looped a different
+    // number of times never meet, and both tokens stay parked at the join.
+    for (a_loops, b_loops) in [(2, 0), (0, 3), (3, 4)] {
+        let (_, h) = run(a_loops, b_loops, true);
+        let shape = format!("generation-only joins, arm a loops {a_loops} times, arm b {b_loops}");
+        assert_eq!(h.start_count("join"), 0, "{shape}: the join is stranded");
+        assert_eq!(h.start_count("end"), 0, "{shape}");
+        let waiting: Vec<u32> = h
+            .state
+            .pending_tokens()
+            .map(|((_, generation), _)| generation.raw())
+            .collect();
+        assert_eq!(
+            waiting,
+            vec![
+                u32::try_from(a_loops.min(b_loops)).unwrap(),
+                u32::try_from(a_loops.max(b_loops)).unwrap()
+            ],
+            "{shape}: each arm waits in its own generation"
+        );
+    }
+    // Equal loops meet under either rule.
+    let (status, h) = run(1, 1, true);
+    assert_eq!((status, h.start_count("join")), (RunStatus::Success, 1));
 }
 
 /// An entry node has no incoming edges: it is seeded, and its join never

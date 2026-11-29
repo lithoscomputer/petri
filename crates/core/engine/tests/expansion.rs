@@ -86,8 +86,7 @@ fn for_each_clones_the_node_and_the_collector_waits_for_all_of_them() {
 /// meets its sibling clones there: the collector's `All` join fires once and
 /// the run ends, instead of the looped clone's token waiting apart from the
 /// others.
-#[test]
-fn a_clone_that_loops_before_the_collector_still_meets_its_siblings() {
+fn looping_clone_run(generation_only: bool) -> (RunStatus, Harness, Rc<RefCell<i32>>) {
     let mut b = GraphBuilder::new();
     let scope = ir::ScopeId::new(0);
     let plan = b.add_step("plan", scope, NOOP);
@@ -118,7 +117,10 @@ fn a_clone_that_loops_before_the_collector_still_meets_its_siblings() {
         json!({ "region": { EXPR_PLACEHOLDER_KEY: item.raw() } }),
     );
     parallel_for_each(&mut b, deploy, items, ExpandTarget::Node, None, false);
-    let graph = b.build();
+    let mut graph = b.build();
+    if generation_only {
+        graph = graph.with_generation_only_joins();
+    }
     validate(&graph).expect("valid");
 
     let visits = Rc::new(RefCell::new(0));
@@ -137,12 +139,28 @@ fn a_clone_that_loops_before_the_collector_still_meets_its_siblings() {
         "deploy" => Outcome::success(json!(1)),
         _ => Outcome::success(Value::Null),
     });
-    assert_eq!(h.run(), RunStatus::Success);
+    let status = h.run();
     h.verify_replay();
+    (status, h, visits)
+}
+
+#[test]
+fn a_clone_that_loops_before_the_collector_still_meets_its_siblings() {
+    let (status, h, visits) = looping_clone_run(false);
+    assert_eq!(status, RunStatus::Success);
     assert_eq!(*visits.borrow(), 2, "us-west looped once");
     assert_eq!(h.start_count("deploy"), 4);
     assert_eq!(h.start_count("collect"), 1);
     assert_eq!(h.start_count("end"), 1);
+}
+
+/// With generation-only joins the looped clone waits apart from its siblings,
+/// as it did before clones were matched across generations.
+#[test]
+fn generation_only_joins_leave_a_looped_clone_apart_from_its_siblings() {
+    let (_, h, _) = looping_clone_run(true);
+    assert_eq!(h.start_count("collect"), 0);
+    assert_eq!(h.start_count("end"), 0);
 }
 
 /// `index` and `item` are bound inside each clone, so the collector can put the
