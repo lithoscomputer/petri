@@ -1488,7 +1488,7 @@ dependencies = [
 [[package]]
 name = "pebble-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=main#b9ca114081c353e19a8bc10ea23b000742bc10aa"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=main#51fb29e19953b4b48e7b5a42293521e0ebb7c19f"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1505,7 +1505,7 @@ dependencies = [
 [[package]]
 name = "pebble-coding-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=main#b9ca114081c353e19a8bc10ea23b000742bc10aa"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=main#51fb29e19953b4b48e7b5a42293521e0ebb7c19f"
 dependencies = [
  "async-trait",
  "futures-util",
