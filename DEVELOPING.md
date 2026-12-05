@@ -30,7 +30,7 @@ The corpus uses the commits in `crates/github/corpus-pins.txt`. Do not use
 Unfrozen internal Git dependencies (`lithoscomputer/*`, the twins included)
 name exactly `branch = "main"`; a different ref is a different Cargo source.
 During the sandbox API migration, every `sandbox-driver` dependency instead
-uses the exact v2 revision `0a073809773b0ae007b316973d8c0993ca6a5d21` in
+uses the exact v2.1 revision `1da4959f6890a1c80adaef5240d333110d5b89f6` in
 `Cargo.toml`, shared with Pebble and Fabro. A library's lockfile does not constrain
 downstream consumers. Keep this manifest pin and the nightly guard until all
 three migrate together. Pick up a newer commit of an unfrozen dependency with
