@@ -172,11 +172,13 @@ async fn a_natural_exits_survivor_dies_at_release() {
 }
 
 /// The safety property itself, asserted as ownership rather than timing: after
-/// the workload and every straggler have exited on their own, the sentinel is
-/// still alive — pinning the pgid — until release, and release leaves nothing,
-/// zombie included. The normal release also completes well inside the
-/// observation deadline: an `ESRCH`-before-reap ordering would hit that
-/// deadline on every run, because the zombie leader keeps the group visible.
+/// the workload and every straggler have exited on their own, the sentinel's
+/// pid still exists — alive, or as the zombie an idle sentinel leaves once its
+/// group is empty, which the provider holds unreaped — pinning the pgid until
+/// release, and release leaves nothing, zombie included. The normal release
+/// also completes well inside the observation deadline: an
+/// `ESRCH`-before-reap ordering would hit that deadline on every run, because
+/// the zombie leader keeps the group visible.
 #[tokio::test]
 async fn the_sentinel_pins_the_group_until_release() {
     let dir = RunDir::new("sentinel-pins");
@@ -191,23 +193,36 @@ async fn the_sentinel_pins_the_group_until_release() {
 
     let mut handle = env
         .exec()
-        .spawn(ProcessSpec::new("bash", &["-c", "echo hi"]))
+        .spawn(ProcessSpec::new("bash", &[
+            "-c",
+            "while [ ! -f go ]; do sleep 0.05; done; echo hi",
+        ]))
         .await
         .expect("spawn");
+
+    // Catch the sentinel's pid while its command line is readable; a zombie
+    // has none. It names the status file under its provider instance's own
+    // directory.
+    let pattern = sentinel_pattern(&env.sandbox().instance);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let sentinel = loop {
+        if let Some(pid) = pids_matching(&pattern).first().copied() {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "no sentinel appeared");
+        time::sleep(Duration::from_millis(20)).await;
+    };
+    fs::write(executor.workspace_for("scope-0").join("go"), b"").expect("go file");
     let status = handle.wait().await.expect("wait");
     assert!(status.is_success());
 
-    // The workload is gone; the sentinel is not. Its command line names the
-    // status file under its provider instance's own directory.
-    let pattern = sentinel_pattern(&env.sandbox().instance);
-    time::sleep(Duration::from_millis(100)).await;
-    let sentinels = pids_matching(&pattern);
-    assert_eq!(
-        sentinels.len(),
-        1,
-        "the sentinel outlives its workload until release"
+    // The workload is gone, and an idle sentinel polls once a second.
+    time::sleep(Duration::from_millis(1500)).await;
+    assert_ne!(
+        ps_state(sentinel),
+        "",
+        "the sentinel's pid outlives its workload until release"
     );
-    let sentinel = sentinels[0];
 
     let released_at = Instant::now();
     let report = executor.release(env, ScopeOutcome::Succeeded).await;

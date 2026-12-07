@@ -505,10 +505,7 @@ impl ExecEnv for SandboxEnv {
             return Ok(Vec::new());
         };
         let depth = u32::try_from(depth).unwrap_or(u32::MAX);
-        // Older providers return the requested or absolute path prefixed
-        // to each entry; sandbox-driver#108 makes entries directory-relative.
-        // Request an absolute directory so the old prefix is unambiguous,
-        // and leave already-relative paths unchanged below.
+        // Entries come back named by their path below the listed directory.
         let root = Path::new(&self.workspace).join(path);
         self.sandbox
             .files()
@@ -518,14 +515,10 @@ impl ExecEnv for SandboxEnv {
                 entries
                     .into_iter()
                     .map(|entry| DirectoryEntry {
-                        path:   Path::new(&entry.path)
-                            .strip_prefix(&root)
-                            .map_or(entry.path.clone(), |relative| {
-                                relative.to_string_lossy().into_owned()
-                            }),
                         is_dir: entry.kind == sandbox_driver::FileKind::Directory,
                         size:   (entry.kind == sandbox_driver::FileKind::File)
                             .then_some(entry.size),
+                        path:   entry.path,
                     })
                     .collect()
             })
@@ -857,39 +850,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn directory_lists_accept_absolute_and_already_relative_entries() {
-        for entry_path in ["/workspace/src/src/nested.rs", "src/nested.rs"] {
-            let sandbox = Arc::new(ScriptedSandbox {
-                loss:      OutputLoss::default(),
-                directory: PathBuf::from("/workspace"),
-                env:       BTreeMap::new(),
-                listing:   Some(vec![FileEntry {
-                    path: entry_path.to_owned(),
-                    kind: sandbox_driver::FileKind::File,
-                    size: 7,
-                }]),
-            });
-            let env = SandboxEnv {
-                host: false,
-                sandbox,
-                workspace: "/workspace".to_owned(),
-                ambient: BTreeMap::new(),
-                env: BTreeMap::new(),
-                grace: Duration::from_secs(1),
-                host_address: None,
-                gate: RunGate::default(),
-            };
-            for path in ["src", "src/", "/workspace/src"] {
-                assert_eq!(
-                    env.list_directory(Path::new(path), 2).await.unwrap(),
-                    vec![DirectoryEntry {
-                        path:   "src/nested.rs".to_owned(),
-                        is_dir: false,
-                        size:   Some(7),
-                    }],
-                    "a relative entry that starts with the listed directory's name must stay intact"
-                );
-            }
+    async fn directory_lists_keep_entries_relative_to_the_listing() {
+        // Listing `src` names `/workspace/src/src/nested.rs` as
+        // `src/nested.rs`, which must not lose its leading `src`.
+        let sandbox = Arc::new(ScriptedSandbox {
+            loss:      OutputLoss::default(),
+            directory: PathBuf::from("/workspace"),
+            env:       BTreeMap::new(),
+            listing:   Some(vec![FileEntry {
+                path: "src/nested.rs".to_owned(),
+                kind: sandbox_driver::FileKind::File,
+                size: 7,
+            }]),
+        });
+        let env = SandboxEnv {
+            host: false,
+            sandbox,
+            workspace: "/workspace".to_owned(),
+            ambient: BTreeMap::new(),
+            env: BTreeMap::new(),
+            grace: Duration::from_secs(1),
+            host_address: None,
+            gate: RunGate::default(),
+        };
+        for path in ["src", "src/", "/workspace/src"] {
+            assert_eq!(
+                env.list_directory(Path::new(path), 2).await.unwrap(),
+                vec![DirectoryEntry {
+                    path:   "src/nested.rs".to_owned(),
+                    is_dir: false,
+                    size:   Some(7),
+                }],
+                "listing {path}"
+            );
         }
     }
 }

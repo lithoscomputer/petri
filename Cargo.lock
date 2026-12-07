@@ -708,7 +708,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1555,7 +1555,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "lithos-llm"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#decb8f9cfc930700f882b407b545b708de63a96e"
+source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#5c71b27cf37dec5fd007de1215c5aa7e028fa2a1"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -1888,7 +1888,7 @@ dependencies = [
 [[package]]
 name = "pebble-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#9a390c0dc75f76800a0b17667135ab8b2ef68aff"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#2a4f8388b4428ff754327d2bd944db7fb63b4520"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1905,7 +1905,7 @@ dependencies = [
 [[package]]
 name = "pebble-coding-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#9a390c0dc75f76800a0b17667135ab8b2ef68aff"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#2a4f8388b4428ff754327d2bd944db7fb63b4520"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2523,7 +2523,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2809,7 +2809,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2867,7 +2867,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2924,7 +2924,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2944,7 +2944,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-daytona"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2972,7 +2972,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-daytona-config"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "sandbox-driver-docker-config",
  "serde",
@@ -2982,7 +2982,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-docker"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3003,7 +3003,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-docker-config"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "serde",
  "serde_json",
@@ -3012,7 +3012,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-host"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3030,7 +3030,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3048,7 +3048,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-testing"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#d88b55177da4f1ea4899025f4e579d9458cfd758"
+source = "git+https://github.com/lithoscomputer/sandbox-driver.git?branch=main#ffbbc96a20a101a7366a6f37502da888181ff789"
 dependencies = [
  "async-trait",
  "sandbox-driver",
@@ -3470,7 +3470,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4204,7 +4204,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
