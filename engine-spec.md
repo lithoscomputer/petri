@@ -539,7 +539,8 @@ live-only field. One vocabulary for records and events: a public event is
 named after its record and carries the stored line unchanged under
 `record`, with what Petri derived beside it under `derived`, so a host that
 stores `record` values stores the logs; `verify_export` (run beside
-`verify_replay` at the end of a run) checks that the exported records equal
+`verify_replay` at the end of a run, by default in a build with debug
+assertions) checks that the exported records equal
 the stored logs and replay to them. The core's own records are in the
 stream with `origin: core`; replay regenerates them. The pure state machine reads no clock: the recording time
 comes from the driver, which reads the wall clock once per apply after the

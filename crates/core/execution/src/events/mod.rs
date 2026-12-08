@@ -87,7 +87,8 @@
 //! dir: the exported records equal the stored ones as JSON values, reload
 //! through the log readers, and replay to the stored logs (a complete log
 //! exactly, a crash prefix as a prefix). The standalone host runs it at the
-//! end of every run under `verify_replay`.
+//! end of a run under `verify_replay`, which is on by default in a build
+//! with debug assertions.
 //!
 //! # Secrets
 //!

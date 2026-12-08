@@ -498,9 +498,11 @@ the `record` values out of the stream, and checks that they equal the stored
 records as JSON values, that they reload through the record decoders into the
 same logs, and that the stored external records replay to the stored logs,
 whole for an execution the coordinator recorded as finished and as a prefix
-for a crash log. The standalone host runs it at the end of every run beside
-`engine::verify_replay` (`RunOptions::verify_replay`, on by default), so
-every run in the test suites is an export case. The store is what a host
+for a crash log. The standalone host runs it at the end of a run beside
+`engine::verify_replay` under `RunOptions::verify_replay`. That option is on
+by default in a build with debug assertions, so every run in the test suites
+is an export case, and off by default in a release build, where the check
+would hold the whole run's records in memory after the run's work is done. The store is what a host
 keeps: a host with a database of its own implements `store::RunStore` and
 `store::RunLogs` over it (`crates/core/store`), Petri's coordinator writes
 the same records there, and `verify_export` holds over that store too.
