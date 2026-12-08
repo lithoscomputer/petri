@@ -18,7 +18,8 @@ use lithos_llm::types::{ContentPart, ReasoningEffort};
 use pebble_coding_agent::environment::{Environment, ExecRequest};
 use pebble_coding_agent::test_support::{
     EnvironmentContract, ScriptedCall, ScriptedCompletion, ScriptedProvider, client_from,
-    message_text, scripted_client, text_response, tool_call_response,
+    events_for, message_text, scripted_client, text_delta_events, text_response,
+    tool_call_response,
 };
 use runtime::driver::{
     DeliverDisposition, EventObserver, ExecutionReport, ObserveError, RunHandle,
@@ -157,6 +158,59 @@ async fn native_tools_edit_and_verify_in_the_scope() {
             "usage": metrics(&report)["pebble.usage"],
         }])
     );
+}
+
+/// An answer that streams in fragments is one record, not one per fragment:
+/// the fragments joined, under the last one's `seq`, ahead of the committed
+/// message.
+#[tokio::test]
+async fn a_streamed_answer_is_recorded_as_one_block() {
+    let dir = RunDir::new("pebble-blocks");
+    let mut stream = text_delta_events("Done ");
+    stream.extend(text_delta_events("and ").into_iter().skip(1));
+    stream.extend(text_delta_events("verified.").into_iter().skip(1));
+    // The block's end and the response itself, as a whole response streams.
+    stream.extend(
+        events_for(&text_response("Done and verified."))
+            .into_iter()
+            .skip(2),
+    );
+    let (client, _) = scripted_client(vec![ScriptedCall::Events(stream)]);
+    let report = runtime(&dir, client).run(graph("")).await.expect("replay");
+    assert_eq!(
+        report.status,
+        RunStatus::Success,
+        "{:?}",
+        report.state.errors()
+    );
+    assert_eq!(output_of(&report, "a")["text"], "Done and verified.");
+
+    let events: Vec<_> = report
+        .state
+        .log
+        .events()
+        .filter_map(|event| match event {
+            Event::StepProgressRecorded {
+                ev: ir::StepEvent::Custom(value),
+                ..
+            } if value["kind"] == "pebble" => Some(&value["event"]),
+            _ => None,
+        })
+        .collect();
+    let blocks: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, envelope)| envelope["event"].get("TextDelta").is_some())
+        .collect();
+    let [(at, block)] = blocks[..] else {
+        panic!("one block: {blocks:?}");
+    };
+    assert_eq!(block["event"]["TextDelta"]["delta"], "Done and verified.");
+    // Three fragments were joined, so the block's `seq` is two past the
+    // event before it.
+    let before = events[at - 1]["seq"].as_u64().expect("seq");
+    assert_eq!(block["seq"], json!(before + 3));
+    assert!(events[at + 1]["event"].get("AssistantMessage").is_some());
 }
 
 /// The handoff must reach the next model request, not just the public event

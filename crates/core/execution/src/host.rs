@@ -186,8 +186,9 @@ pub fn policy_middleware(graph: &Graph) -> Vec<Arc<dyn Middleware>> {
 
 /// Run a graph in the runtime's store, to completion. Every log's `finish`
 /// is awaited inside the run, so the run's record is complete when this
-/// returns. With the runtime's `verify_replay` on (the default), the final
-/// execution's log is replayed afterwards and any divergence is the error.
+/// returns. With the runtime's `verify_replay` on (the default in a build
+/// with debug assertions), the final execution's log is replayed afterwards
+/// and any divergence is the error.
 pub async fn run(rt: &Runtime, graph: Graph) -> Result<ExecutionReport, HostError> {
     run_with_handle(rt, graph, |_| {}).await
 }

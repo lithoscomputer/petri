@@ -38,8 +38,9 @@ interfaces, all Petri-owned types with no platform vocabulary in them:
   One vocabulary for records and events: every event is named after its
   record and carries the stored log line unchanged under `record`, with what
   Petri derived beside it under `derived`; `verify_export` proves the
-  exported records are the stored logs at the end of every run beside
-  `verify_replay`.
+  exported records are the stored logs at the end of a run beside
+  `verify_replay`. Both run under `RunOptions::verify_replay`, which is on
+  by default in a build with debug assertions and off in a release build.
 - **Admission passes.** `Runtime::admission` registers an `AdmissionPass`
   that `Runtime::check` runs over every graph the step registry accepted,
   the root and the pre-lowered children, with the runtime's static

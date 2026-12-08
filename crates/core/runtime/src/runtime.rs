@@ -47,8 +47,13 @@ pub struct RunOptions {
     /// Echo step output to this process's stderr, prefixed by node and
     /// firing.
     pub echo:                bool,
-    /// Replay the log after the run and fail on any divergence. The determinism
-    /// canary; on by default.
+    /// Replay the log after the run and fail on any divergence, and check
+    /// that the run's public stream exports its logs. The determinism canary:
+    /// it finds bugs in Petri, not in a workflow, and it holds the whole
+    /// run's records in memory several times over, after the run's work is
+    /// done. On by default in a build with debug assertions, so development
+    /// and test runs are checked; off by default in a release build. A stored
+    /// run can be checked afterwards with `execution::events::verify_export`.
     pub verify_replay:       bool,
     pub sandbox:             SandboxOptions,
     /// The run's identity in its store and on its sandbox providers. A host
@@ -66,7 +71,7 @@ impl RunOptions {
             cleanup_grace:       driver::DEFAULT_CLEANUP_GRACE,
             retention:           Retention::default(),
             echo:                false,
-            verify_replay:       true,
+            verify_replay:       cfg!(debug_assertions),
             sandbox:             SandboxOptions::default(),
             run_key:             None,
         }
@@ -912,18 +917,20 @@ impl Runtime {
         )
     }
 
-    /// Run a graph to completion. With `verify_replay` on (the default), the
-    /// log is replayed afterwards and any divergence is the error.
+    /// Run a graph to completion. With `verify_replay` on (the default in a
+    /// build with debug assertions), the log is replayed afterwards and any
+    /// divergence is the error.
     pub async fn run(&self, graph: Graph) -> Result<ExecutionReport, ReplayMismatch> {
         self.run_verified(graph, |graph| Ok(self.driver(graph)))
             .await
     }
 
     /// Run the driver `build` makes over `graph` to completion, with the same
-    /// verification as [`Runtime::run`]: `verify_replay` on (the default)
-    /// replays the log against the graph as it was before the run, and any
-    /// divergence is the error. For hosts that build their own driver — one
-    /// with observers attached, or a resumed one.
+    /// verification as [`Runtime::run`]: `verify_replay` on (the default in a
+    /// build with debug assertions) replays the log against the graph as it was
+    /// before the run, and any divergence is the error. For hosts that
+    /// build their own driver — one with observers attached, or a resumed
+    /// one.
     pub async fn run_verified<E: From<ReplayMismatch>>(
         &self,
         graph: Graph,
