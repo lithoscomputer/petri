@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -176,7 +177,27 @@ async fn a_streamed_answer_is_recorded_as_one_block() {
             .skip(2),
     );
     let (client, _) = scripted_client(vec![ScriptedCall::Events(stream)]);
-    let report = runtime(&dir, client).run(graph("")).await.expect("replay");
+    struct Activity(AtomicUsize);
+    impl EventObserver for Activity {
+        fn on_activity(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn on_record(&self, _: &EventRecord, _: u64, _: &EngineState) {}
+    }
+    let activity = Arc::new(Activity(AtomicUsize::new(0)));
+    let rt = runtime(&dir, client);
+    let report = rt
+        .run_verified(graph(""), |graph| {
+            Ok::<_, ReplayMismatch>(rt.driver(graph).observe(activity.clone()))
+        })
+        .await
+        .expect("replay");
+    assert_eq!(
+        activity.0.load(Ordering::SeqCst),
+        3,
+        "every incoming fragment is live activity"
+    );
     assert_eq!(
         report.status,
         RunStatus::Success,

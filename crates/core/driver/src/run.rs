@@ -2735,6 +2735,12 @@ impl Driver {
         );
 
         let (log_tx, mut log_rx) = ProgressSender::channel(256);
+        let observers = self.observers.clone();
+        let log_tx = log_tx.with_activity(move || {
+            for observer in &observers {
+                observer.on_activity();
+            }
+        });
         let (control_tx, control_rx) = mpsc::channel::<Control>(CONTROL_CHANNEL_CAPACITY);
 
         // The firing's serialized forwarder: the one place that awaits control

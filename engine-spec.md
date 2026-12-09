@@ -874,6 +874,12 @@ are notified after every apply, and the driver awaits every observer's
 `finish` before building the report; observer failures surface in
 `RunReport.observer_errors` and never change the run status (a host with
 fatal-sink semantics watches its own observer and cancels via `RunHandle`).
+Steps that buffer newly received output may call `ProgressSender::activity`.
+The driver forwards this live signal through `EventObserver::on_activity`
+and the coordinator's addressed observer to `ExecutionObserver::on_activity`.
+It carries no payload, writes no record, and is never replayed. The stall
+watchdog treats it as activity without waiting for the buffered record;
+closed progress channels stop forwarding it. It is not a timer heartbeat.
 The stock petri host persists a post-mask run dir through an observer battery;
 details live with that host, not here.
 

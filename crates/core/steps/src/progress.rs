@@ -19,6 +19,7 @@
 //! ones around it keep their order.
 
 use std::error::Error;
+use std::sync::Arc;
 
 use ir::StepEvent;
 use tokio::sync::mpsc::error::{SendError, TrySendError};
@@ -55,7 +56,8 @@ pub enum ProgressError {
 /// The sending half of an attempt's progress channel.
 #[derive(Clone)]
 pub struct ProgressSender {
-    tx: mpsc::Sender<Progress>,
+    tx:       mpsc::Sender<Progress>,
+    activity: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ProgressSender {
@@ -63,7 +65,27 @@ impl ProgressSender {
     /// the driver's forwarder.
     pub fn channel(capacity: usize) -> (Self, mpsc::Receiver<Progress>) {
         let (tx, rx) = mpsc::channel(capacity);
-        (Self { tx }, rx)
+        (Self { tx, activity: None }, rx)
+    }
+
+    /// Attach a live activity callback, shared by clones of this sender.
+    /// Called on the step's task: it must return promptly and never block.
+    #[must_use]
+    pub fn with_activity(mut self, activity: impl Fn() + Send + Sync + 'static) -> Self {
+        self.activity = Some(Arc::new(activity));
+        self
+    }
+
+    /// Report newly received output that is being buffered before recording.
+    /// This is live activity only: it queues no event, promises no durability,
+    /// and is not replayed. Call only for actual output, never from a timer.
+    /// A closed attempt cannot refresh activity through a retained sender.
+    pub fn activity(&self) {
+        if !self.tx.is_closed()
+            && let Some(activity) = &self.activity
+        {
+            activity();
+        }
     }
 
     /// Queue an event. Resolves once it is in the queue, behind every earlier
@@ -117,6 +139,25 @@ mod tests {
             stream: LogStream::Stdout,
             line:   text.to_owned(),
         }
+    }
+
+    #[tokio::test]
+    async fn buffered_activity_is_live_only_and_stops_when_the_queue_closes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let (sender, mut rx) = ProgressSender::channel(1);
+        let activity = count.clone();
+        let sender = sender.with_activity(move || {
+            activity.fetch_add(1, Ordering::SeqCst);
+        });
+        sender.activity();
+        sender.clone().activity();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert!(rx.try_recv().is_err(), "activity must not create a record");
+        rx.close();
+        sender.activity();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
