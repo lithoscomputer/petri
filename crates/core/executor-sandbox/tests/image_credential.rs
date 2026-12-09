@@ -25,8 +25,11 @@ use testkit::in_process::{HostFactory, catalog};
 struct Registry {
     fake:              FakeProvider,
     image_credentials: bool,
-    created:           Arc<Mutex<Vec<(Option<String>, Option<String>)>>>,
+    created:           Arc<Mutex<Vec<Created>>>,
 }
+
+/// The credential name a create's spec carried, and the value it resolved to.
+type Created = (Option<String>, Option<String>);
 
 struct Runtime {
     registry: Registry,
