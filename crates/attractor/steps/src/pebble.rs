@@ -19,7 +19,10 @@
 //!
 //! Pebble's `CodingAgentEvent` stream, recorded here as the `pebble`
 //! envelope (the public `agent_activity`), is the contract for everything
-//! Pebble knows: routes, MCP servers and their calls, tools, usage. The sink
+//! Pebble knows: routes, MCP servers and their calls, tools, usage. Every
+//! event is recorded as Pebble published it, except the streamed fragments
+//! of text, reasoning and tool output, which are joined and recorded a
+//! block at a time ([`deltas`]). The sink
 //! restates none of it as a Petri event; it emits a `StepEvent::Custom` only
 //! for a fact Pebble cannot know (a server never named to it,
 //! [`mcp::UNAVAILABLE_EVENT`]; the skill directories' conventions) or puts
@@ -43,6 +46,7 @@
 //! steering, not as a follow-up, so it is what wakes the prompt. The node
 //! reports the stop as [`INTERRUPTED_EVENT`] beside Pebble's own event.
 
+mod deltas;
 pub mod environment;
 pub mod mcp;
 pub mod questions;
@@ -75,7 +79,8 @@ use questions::AgentQuestions;
 use serde_json::json;
 use smol_str::SmolStr;
 use steps::{Interrupt, ProgressError, ProgressSender, SECRET_UNAVAILABLE_CLASS, Steer, StepCtx};
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::acp::resolve_env;
@@ -282,6 +287,7 @@ impl NativeSession {
             compaction:  compaction_accounting.clone(),
             route_usage: route_usage.clone(),
             tools:       Mutex::new(Vec::new()),
+            deltas:      AsyncMutex::default(),
         });
         // The plan's remaining routes, for Pebble to fail over to in order,
         // each with its own controls; an export starts with none of its own.
@@ -681,7 +687,11 @@ impl Redactor for PetriRedactor {
 /// sent acknowledged: `record` returns only after the driver appended the
 /// `StepProgress` record and every durable store confirmed the write, so an
 /// acknowledgement to Pebble means the event is in Petri's log, and a write
-/// failure stops the prompt as Pebble's contract asks. Queueing alone would not
+/// failure stops the prompt as Pebble's contract asks. The exception is a
+/// streamed fragment (`TextDelta`, `ReasoningDelta`, `ToolCallOutputDelta`):
+/// fragments are joined and recorded a block at a time ([`deltas`]), so one
+/// is acknowledged when it is held and recorded with its block, ahead of
+/// the stream's next event of any other kind. Queueing alone would not
 /// do: the driver's completion fence drains the channel before it records the
 /// outcome, which orders the events ahead of the outcome, but a crash after an
 /// unacknowledged send can lose the event. What a crash still repeats is the
@@ -716,6 +726,9 @@ struct PetriEvents {
     /// The node's session's tools, set once the agent is built; what each
     /// child session's list is derived from.
     tools:       Mutex<Vec<tools::Tool>>,
+    /// The streamed fragments still being joined into blocks. Held across
+    /// a whole `record`, so the stream's order is the log's.
+    deltas:      AsyncMutex<deltas::Deltas>,
 }
 
 impl PetriEvents {
@@ -736,6 +749,18 @@ impl PetriEvents {
                 "tools": list,
             }))))
             .await
+    }
+
+    /// Pebble's event as the `pebble` envelope, acknowledged.
+    async fn envelope(&self, event: &CodingAgentEvent) -> Result<(), EventSinkError> {
+        let value = serde_json::to_value(event)
+            .map_err(|e| EventSinkError::new("Could not encode Pebble event").with_source(e))?;
+        self.sender
+            .send_acked(StepEvent::Custom(
+                json!({"kind": "pebble", "firing": self.firing, "attempt": self.attempt, "scope": self.scope, "node": self.node, "event": self.masker.mask_value(&value)}),
+            ))
+            .await
+            .map_err(|error| EventSinkError::new(error.to_string()).with_source(error))
     }
 
     /// A child session Pebble just started: its tools are the ones it
@@ -806,14 +831,18 @@ impl EventSink for PetriEvents {
         // Counted before anything is sent, so a send that fails cannot
         // leave the usage the session's report holds out of its breakdown.
         self.route_usage.observe(event);
-        let value = serde_json::to_value(event)
-            .map_err(|e| EventSinkError::new("Could not encode Pebble event").with_source(e))?;
-        self.sender
-            .send_acked(StepEvent::Custom(
-                json!({"kind": "pebble", "firing": self.firing, "attempt": self.attempt, "scope": self.scope, "node": self.node, "event": self.masker.mask_value(&value)}),
-            ))
-            .await
-            .map_err(|error| EventSinkError::new(error.to_string()).with_source(error))?;
+        // Streamed fragments are joined into blocks ([`deltas`]): the blocks
+        // the stream has moved past are recorded ahead of this event, and a
+        // fragment is held, not recorded on its own.
+        let mut held = self.deltas.lock().await;
+        let fold = held.fold(event, Instant::now());
+        for block in &fold.blocks {
+            self.envelope(block).await?;
+        }
+        if fold.held {
+            return Ok(());
+        }
+        self.envelope(event).await?;
         if let Some(line) = stderr_line(&event.event) {
             self.sender
                 .send_acked(StepEvent::Log {
