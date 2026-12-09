@@ -459,6 +459,7 @@ impl Case {
         let (stdout, stderr, status, timed_out) = if let Ok(status) = waited {
             (out, err, Some(status), false)
         } else {
+            err.extend_from_slice(hang_report(pid).await.as_bytes());
             kill_group(pid).await;
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -557,6 +558,50 @@ async fn container_has(run_dir: &Path, file: &str) -> bool {
 }
 
 /// Kill a child's whole process group, then reap what `kill_on_drop` cannot.
+/// What a run that missed its deadline was doing: its process tree and,
+/// on macOS, a sample of every `petri` thread's stack.
+async fn hang_report(pid: u32) -> String {
+    let table = report_output("ps", &["-axo", "pid=,ppid=,pgid=,stat=,etime=,command="]).await;
+    let rows: Vec<(u32, u32, &str)> = table
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let ppid = fields.next()?.parse().ok()?;
+            Some((pid, ppid, line))
+        })
+        .collect();
+    let mut tree = vec![pid];
+    let mut report = String::from("\n--- process tree at the deadline ---\n");
+    while let Some(parent) = tree.pop() {
+        for (child, ppid, line) in &rows {
+            if *child == parent || *ppid == parent {
+                report.push_str(line);
+                report.push('\n');
+            }
+            if *ppid == parent {
+                tree.push(*child);
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        report.push_str("--- sample of petri ---\n");
+        report.push_str(&report_output("sample", &[&pid.to_string(), "2"]).await);
+    }
+    report
+}
+
+/// A diagnostic command's stdout, or why it has none.
+async fn report_output(program: &str, args: &[&str]) -> String {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).kill_on_drop(true);
+    match timeout(Duration::from_secs(30), command.output()).await {
+        Ok(Ok(output)) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Ok(Err(error)) => format!("{program}: {error}\n"),
+        Err(_) => format!("{program}: timed out\n"),
+    }
+}
+
 async fn kill_group(pid: u32) {
     #[cfg(unix)]
     {
