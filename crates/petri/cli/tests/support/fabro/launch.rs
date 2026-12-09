@@ -558,8 +558,7 @@ async fn container_has(run_dir: &Path, file: &str) -> bool {
 }
 
 /// Kill a child's whole process group, then reap what `kill_on_drop` cannot.
-/// What a run that missed its deadline was doing: its process tree and,
-/// on macOS, a sample of every `petri` thread's stack.
+/// What a run that missed its deadline was doing: its process tree.
 async fn hang_report(pid: u32) -> String {
     let table = report_output("ps", &["-axo", "pid=,ppid=,pgid=,stat=,etime=,command="]).await;
     let rows: Vec<(u32, u32, &str)> = table
@@ -583,10 +582,6 @@ async fn hang_report(pid: u32) -> String {
                 tree.push(*child);
             }
         }
-    }
-    if cfg!(target_os = "macos") {
-        report.push_str("--- sample of petri ---\n");
-        report.push_str(&report_output("sample", &[&pid.to_string(), "2"]).await);
     }
     report
 }
