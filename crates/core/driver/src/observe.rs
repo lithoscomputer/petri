@@ -63,6 +63,11 @@ impl fmt::Debug for RecordingClock {
 /// A sink for a run's record stream, registered on the driver before `run()`.
 #[async_trait::async_trait]
 pub trait EventObserver: Send + Sync {
+    /// Newly received step output that is buffered before recording. Live
+    /// only, with no payload or durability promise; never replayed. Called
+    /// on the step's task, possibly concurrently with records: return fast.
+    fn on_activity(&self) {}
+
     /// Every appended record, External and Core, in seq order, exactly once per
     /// driver lifetime — at-least-once across a resume, deduped by
     /// `(log identity, seq)`: `seq` is unique only within one log, and the

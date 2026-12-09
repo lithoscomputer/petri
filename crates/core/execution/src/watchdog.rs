@@ -1,7 +1,8 @@
 //! The stall watchdog: `stall_timeout` as a run-wide inactivity policy.
 //!
 //! A run that emits no execution event for the stall budget is cancelled. Any
-//! engine or lifecycle record of any execution is activity. A pending human
+//! engine or lifecycle record of any execution, and newly received output
+//! buffered before recording, is activity. A pending human
 //! question parks the clock: while a step of the run waits on a person, the
 //! run is not stalled, it is blocked. When the last pending question is
 //! answered, or expires by the step's own report, the run gets a full stall
@@ -242,6 +243,10 @@ async fn monitor(inner: Arc<Inner>, stop: CancellationToken, cancel: impl Fn(Sta
 }
 
 impl ExecutionObserver for StallWatchdog {
+    fn on_activity(&self, _: ExecutionId) {
+        self.touch();
+    }
+
     fn on_engine_record(
         &self,
         execution: ExecutionId,
@@ -362,6 +367,28 @@ mod tests {
         advance(Duration::from_secs(11)).await;
         task.await.expect("fires once idle");
         assert_eq!(fired.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn buffered_child_output_refreshes_the_budget_but_silence_still_stalls() {
+        use driver::EventObserver as _;
+
+        let watchdog = StallWatchdog::new(Duration::from_millis(100));
+        let fired = Arc::new(AtomicUsize::new(0));
+        let task = run_monitor(watchdog.inner.clone(), watchdog.stop.clone(), fired.clone());
+        let child = crate::AddressedObserver::new(ExecutionId::new(1), Arc::new(watchdog.clone()));
+        // No durable records during streaming, even across several budgets.
+        for _ in 0..10 {
+            advance(Duration::from_millis(50)).await;
+            child.on_activity();
+            yield_now().await;
+            assert_eq!(fired.load(Ordering::SeqCst), 0);
+        }
+        advance(Duration::from_millis(101)).await;
+        task.await
+            .expect("silence still expires the unchanged budget");
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+        assert_eq!(watchdog.tripped().expect("stalled").stall_timeout_ms, 100);
     }
 
     #[tokio::test(start_paused = true)]

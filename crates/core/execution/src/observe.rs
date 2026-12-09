@@ -18,6 +18,12 @@ use crate::{CoordinatorRecord, CoordinatorState, ExecutionId};
 
 #[async_trait::async_trait]
 pub trait ExecutionObserver: Send + Sync {
+    /// Live output buffered by a step in this execution; see
+    /// [`EventObserver::on_activity`]. This is not a stored record.
+    fn on_activity(&self, execution: ExecutionId) {
+        let _ = execution;
+    }
+
     /// One execution's appended record, with the driver's recording time
     /// (`recorded_at`, milliseconds since the Unix epoch) and the post-apply
     /// state; see `driver::EventObserver::on_record`.
@@ -74,6 +80,10 @@ impl AddressedObserver {
 
 #[async_trait::async_trait]
 impl EventObserver for AddressedObserver {
+    fn on_activity(&self) {
+        self.observer.on_activity(self.execution);
+    }
+
     fn on_record(&self, record: &EventRecord, recorded_at: u64, state: &EngineState) {
         self.observer
             .on_engine_record(self.execution, record, recorded_at, state);
