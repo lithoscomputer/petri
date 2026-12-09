@@ -418,13 +418,15 @@ impl Case {
             .into_iter()
             .chain(launch.mark_when_stderr.clone())
             .collect();
+        // Read into buffers that outlive the deadline, so a run that hangs
+        // still shows what it printed before it was killed.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
         let drain = async {
-            let mut out = Vec::new();
             let read_out = stdout.read_to_end(&mut out);
             // stderr is read line by line so a watched line can fire the
             // interrupt while the run is still live.
             let read_err = async {
-                let mut err = Vec::new();
                 let mut lines = BufReader::new(stderr).split(b'\n');
                 while let Ok(Some(line)) = lines.next_segment().await {
                     let text = String::from_utf8_lossy(&line);
@@ -436,15 +438,13 @@ impl Case {
                     err.extend_from_slice(&line);
                     err.push(b'\n');
                 }
-                err
             };
-            let (a, err) = tokio::join!(read_out, read_err);
+            let (a, ()) = tokio::join!(read_out, read_err);
             a.expect("read stdout");
-            (out, err)
         };
         let waited = timeout(deadline, async {
-            let ((out, err), status) = tokio::join!(drain, child.wait());
-            (out, err, status.expect("wait for petri"))
+            let ((), status) = tokio::join!(drain, child.wait());
+            status.expect("wait for petri")
         })
         .await;
         if let Some(interrupt) = interrupt {
@@ -456,13 +456,13 @@ impl Case {
         if let Some(appender) = appender {
             appender.abort();
         }
-        let (stdout, stderr, status, timed_out) = if let Ok((out, err, status)) = waited {
+        let (stdout, stderr, status, timed_out) = if let Ok(status) = waited {
             (out, err, Some(status), false)
         } else {
             kill_group(pid).await;
             let _ = child.kill().await;
             let _ = child.wait().await;
-            (Vec::new(), Vec::new(), None, true)
+            (out, err, None, true)
         };
         Finished {
             case_root: self.root.clone(),
@@ -586,7 +586,11 @@ pub(crate) struct Finished {
 impl Finished {
     /// Fail the test unless the run exited with `code`.
     pub(crate) fn assert_code(&self, code: i32) {
-        assert!(!self.timed_out, "petri run exceeded its deadline");
+        assert!(
+            !self.timed_out,
+            "petri run exceeded its deadline\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            self.stdout, self.stderr
+        );
         assert_eq!(
             self.code,
             Some(code),
