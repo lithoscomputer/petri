@@ -341,8 +341,8 @@ impl SecretResolver for ProcessSecrets {
 }
 
 /// Credentials a run resolved from its own secrets for the sandboxes it is
-/// creating: a service's registry credential, under a name only the spec
-/// that needs it carries.
+/// creating: a job image's or a service's registry credential, under a name
+/// only the spec that needs it carries.
 #[derive(Default)]
 pub(crate) struct Credentials(Mutex<BTreeMap<String, String>>);
 

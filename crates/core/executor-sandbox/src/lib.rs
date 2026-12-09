@@ -36,7 +36,7 @@ use executor::{
     AcquireContext, EnvError, EnvHandle, Executor, ReleaseReport, Retention, SandboxLeaseId,
     ScopeOutcome, ScopeSpec,
 };
-use ir::{RuntimeTarget, SandboxInstance};
+use ir::{RegistryCredentials, RuntimeTarget, SandboxInstance};
 use sandbox_driver::{
     ContainerSpec, Descriptor, Error as DriverError, Isolation, NetworkPolicy, ProviderName,
     ReadinessCheck, Sandbox, SandboxSpec, Sandboxes, ServiceSpec, Source, WorkspaceOwnership,
@@ -384,6 +384,7 @@ impl SandboxExecutor {
         // host alias, as a process on it would through loopback.
         let host_alias =
             descriptor.locality.mounts_host_paths && descriptor.isolation != Isolation::None;
+        let mut registered = Vec::new();
         match (&spec.source, &scope.runtime.target) {
             (Source::HostDirectory, RuntimeTarget::HostProcess) => {
                 if !scope.services.is_empty() {
@@ -433,9 +434,12 @@ impl SandboxExecutor {
                     credentials,
                 },
             ) => {
-                if credentials.is_some() {
-                    // sandbox-driver lacks workload image registry credentials.
-                    return Err(parity_gap("a registry credential for the job image"));
+                // A provider that cannot pull with it refuses it at admission.
+                if let Some(registry) = credentials {
+                    let name = format!("petri-{}-l{}", self.identity.run_id(), lease.raw());
+                    self.register_credential(&name, registry, ctx)?;
+                    spec.credential = Some(name.clone());
+                    registered.push(name);
                 }
                 spec.source = Source::Image(image.to_string());
                 if let Some(user) = &options.user {
@@ -472,8 +476,8 @@ impl SandboxExecutor {
                 }
             }
         }
-        let credentials = self.services(scope, lease, ctx, &mut spec)?;
-        self.prepared(environment, template.provider, spec, credentials)
+        registered.extend(self.services(scope, lease, ctx, &mut spec)?);
+        self.prepared(environment, template.provider, spec, registered)
             .await
     }
 
@@ -499,10 +503,26 @@ impl SandboxExecutor {
         })
     }
 
-    /// Maps the scope's services onto the spec. A registry credential is
-    /// resolved here, from the run's secrets, and handed to the driver
-    /// under a name only this create uses; the names come back so they are
-    /// dropped once the create settles.
+    /// Resolves a registry credential from the run's secrets and hands it to
+    /// the driver under `name`, which only this create uses; the caller
+    /// returns the name so it is dropped once the create settles.
+    fn register_credential(
+        &self,
+        name: &str,
+        registry: &RegistryCredentials,
+        ctx: &AcquireContext,
+    ) -> Result<(), EnvError> {
+        let password = resolve_secret(&registry.password_secret, ctx)?;
+        let value = serde_json::json!({
+            "username": registry.username.as_str(),
+            "password": password,
+        });
+        self.credentials.insert(name.to_owned(), value.to_string());
+        Ok(())
+    }
+
+    /// Maps the scope's services onto the spec, returning the names of the
+    /// registry credentials it registered.
     fn services(
         &self,
         scope: &ScopeSpec,
@@ -538,18 +558,13 @@ impl SandboxExecutor {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect::<BTreeMap<_, _>>();
             if let Some(registry) = &service.credentials {
-                let password = resolve_secret(&registry.password_secret, ctx)?;
                 let name = format!(
                     "petri-{}-l{}-{}",
                     self.identity.run_id(),
                     lease.raw(),
                     service.name
                 );
-                let value = serde_json::json!({
-                    "username": registry.username.as_str(),
-                    "password": password,
-                });
-                self.credentials.insert(name.clone(), value.to_string());
+                self.register_credential(&name, registry, ctx)?;
                 mapped.credential = Some(name.clone());
                 credentials.push(name);
             }
