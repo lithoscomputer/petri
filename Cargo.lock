@@ -1555,7 +1555,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "lithos-llm"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#5c71b27cf37dec5fd007de1215c5aa7e028fa2a1"
+source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#927090a4ad2adc17408d267c6affbbf55f3e3f44"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -1888,7 +1888,7 @@ dependencies = [
 [[package]]
 name = "pebble-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#be77f706bdf0bbaf2437f4500e484ecae33778e2"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#e4703076352b21b742886fee9eeeb9cbebfccf9c"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1905,7 +1905,7 @@ dependencies = [
 [[package]]
 name = "pebble-coding-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#be77f706bdf0bbaf2437f4500e484ecae33778e2"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#e4703076352b21b742886fee9eeeb9cbebfccf9c"
 dependencies = [
  "async-trait",
  "futures-util",
