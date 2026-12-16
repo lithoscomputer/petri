@@ -4,7 +4,8 @@
 //! state the live run had after its last whole host event. It owes exactly
 //! what the live run had outstanding there, and fed the rest of the host's
 //! events it writes the same log byte for byte: resume is invisible in the
-//! log. A log that is no prefix of its own replay is refused.
+//! log. A log that is no prefix of its own replay is refused. A kept replay
+//! extended by the records appended since is the replay of the whole log.
 
 mod flow;
 mod support;
@@ -15,7 +16,8 @@ use std::mem;
 use std::rc::Rc;
 
 use engine::{
-    Command, DecisionId, EngineState, Event, EventLog, EventOrigin, ResumePoint, apply, resume,
+    Command, DecisionId, EngineState, Event, EventLog, EventOrigin, Replay, ResumePoint, apply,
+    resume,
 };
 use flow::FlowCase;
 use ir::FiringId;
@@ -261,6 +263,67 @@ fn check_resume(case: &FlowCase, cuts: &[Index], tamper: Index) -> Result<(), Te
     Ok(())
 }
 
+/// A replay kept at a host event boundary and extended by the records after
+/// it is the replay of the whole log: the same state, and the same debts as
+/// `resume`. The kept replay itself answers `resume` for its own prefix, and a
+/// record that is not the next one, or not the one replay regenerates, is
+/// refused.
+fn check_extend(case: &FlowCase, cuts: &[Index]) -> Result<(), TestCaseError> {
+    let run = flow::run(case);
+    let graph = &run.harness.original_graph;
+    let log = &run.harness.state.log;
+    let records = log.records();
+    let events: Vec<usize> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| record.origin == EventOrigin::External)
+        .map(|(at, _)| at)
+        .collect();
+    let whole =
+        resume(graph.clone(), log).map_err(|error| TestCaseError::fail(error.to_string()))?;
+
+    for cut in cuts {
+        // A whole host event's records end where the next one begins.
+        let end = match events.get(cut.index(events.len() + 1)) {
+            Some(at) => *at,
+            None => records.len(),
+        };
+        let prefix = log.prefix(end);
+        let mut kept = Replay::verified(graph.clone(), &prefix)
+            .map_err(|error| TestCaseError::fail(format!("cut at {end}: {error}")))?;
+
+        let expected = resume(graph.clone(), &prefix)
+            .map_err(|error| TestCaseError::fail(format!("cut at {end}: {error}")))?;
+        let point = kept.resume_point();
+        prop_assert!(same_state(&point.state, &expected.state));
+        prop_assert_eq!(bytes(&point.pending), bytes(&expected.pending));
+        prop_assert_eq!(point.redispatched, expected.redispatched);
+
+        kept.extend(&records[end..])
+            .map_err(|error| TestCaseError::fail(format!("extend from {end}: {error}")))?;
+        let point = kept.resume_point();
+        prop_assert!(
+            same_state(&point.state, &whole.state),
+            "extended from {}",
+            end
+        );
+        prop_assert_eq!(bytes(&point.pending), bytes(&whole.pending));
+        prop_assert_eq!(point.redispatched, whole.redispatched.clone());
+
+        // Not the next record: refused, whatever it holds.
+        if end + 1 < records.len() {
+            let mut kept = Replay::verified(graph.clone(), &prefix)
+                .map_err(|error| TestCaseError::fail(error.to_string()))?;
+            let skipped = kept.extend(&records[end + 1..]).err();
+            prop_assert_eq!(
+                skipped.and_then(|mismatch| mismatch.first_divergence),
+                Some(records[end + 1].seq)
+            );
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
@@ -274,5 +337,15 @@ proptest! {
         tamper in any::<Index>(),
     ) {
         check_resume(&case, &cuts, tamper)?;
+    }
+
+    /// A kept replay extended by the later records is the replay of the whole
+    /// log, for every generated graph, host schedule and cut.
+    #[test]
+    fn a_kept_replay_extended_by_new_records_is_the_full_replay(
+        case in flow::flow_case(),
+        cuts in prop::collection::vec(any::<Index>(), 4),
+    ) {
+        check_extend(&case, &cuts)?;
     }
 }

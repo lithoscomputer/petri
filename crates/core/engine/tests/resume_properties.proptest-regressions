@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 37bc104da6b473e3feafd414ac46b21fbe26693b579c24053e5935af2de4cfd9 # shrinks to case = FlowCase { nodes: [NodeSpec { join: Any, max_firings: 1, retry: RetrySpec { max_attempts: 1, retry_on: Flaky, accept_partial: false, initial_nanos: 0, factor_bits: 4607182418800017408, max_nanos: 0 }, outcomes: [[Success]], groups: [[ArmSpec { to: 0, guard: Always, back: true, edge: 0 }]], group: Some(0), run_on_cancel: false, on_stop: Ignore }, NodeSpec { join: All, max_firings: 1, retry: RetrySpec { max_attempts: 1, retry_on: Flaky, accept_partial: false, initial_nanos: 0, factor_bits: 4607182418800017408, max_nanos: 0 }, outcomes: [[Success]], groups: [[ArmSpec { to: 0, guard: Always, back: true, edge: 1 }]], group: Some(0), run_on_cancel: false, on_stop: Ignore }], schedule: [Decide(0), Kill(Root), Decide(0)], holds: true, verdicts: [] }, cuts = [Index(0), Index(0), Index(13176245766935394012), Index(0)]
