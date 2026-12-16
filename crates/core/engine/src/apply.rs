@@ -311,6 +311,23 @@ fn on_token(
     if state.is_admission_retracted(target, token.generation) {
         return;
     }
+    // The branches of one fan-out, and the clones of one `for_each` expansion,
+    // meet at their join whatever loops each took: the join waits in the latest
+    // generation among them. A graph that asks for generation-only joins keeps
+    // the original rule, so a log recorded under it replays as recorded.
+    let mut token = token;
+    if !state.graph.joins_by_generation_only() {
+        let join = state
+            .graph
+            .node(target)
+            .map_or(JoinPolicy::Any, |node| node.join);
+        if state.split_already_joined(target, join, &token) {
+            return;
+        }
+        if let Some(generation) = state.split_join_generation(target, join, &token) {
+            token.generation = generation;
+        }
+    }
     let key = (target, token.generation);
     // `Any` fires on the first token; later same-generation tokens are dropped.
     // The same rule stops a satisfied `All` from firing twice.
@@ -385,6 +402,7 @@ fn try_fire(
 
     let inputs = state.take_tokens(key);
     state.mark_fired(key);
+    state.mark_split_joined(&node, &inputs);
     state.take_forced_entry(key);
     state.bump_firing_count(node_id);
 
@@ -1122,6 +1140,23 @@ fn on_routing_resolved(
             return;
         }
     };
+    let emitted = prepared
+        .iter()
+        .filter(|route| {
+            matches!(route, PreparedRoute::Edge {
+                transition: EdgeTransition::Continue,
+                ..
+            })
+        })
+        .count();
+    let lineage = state.input_lineage(&pending.node, &pending.inputs);
+    state.record_emitted_lineage(
+        firing,
+        pending.node.id,
+        pending.generation,
+        lineage,
+        emitted,
+    );
     // The applied records carry ids alone; the payloads stay in the stored
     // routes, uncloned.
     for route in &prepared {
@@ -1485,6 +1520,8 @@ fn expand(
             return;
         }
     };
+    let lineage = state.input_lineage(node, inputs);
+    state.set_expansion_lineage(node.id, lineage);
     let token = primary_token(inputs);
     let items = match eval(
         &state.graph.exprs,

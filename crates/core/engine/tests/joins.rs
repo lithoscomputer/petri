@@ -149,6 +149,128 @@ fn generations_partition_the_join() {
     assert_eq!(generations, vec![0, 1, 2]);
 }
 
+/// The branches of one fan-out meet at its `All` join whatever loops each
+/// took. Arm `a` re-enters itself twice over a back edge and leaves in
+/// generation 2; arm `b` never loops and leaves in generation 0. The join
+/// fires once, in the later generation, so the run reaches its end instead
+/// of stranding both tokens (the coder lab's o3 and o4 ended this way).
+#[test]
+fn fan_out_arms_that_loop_a_different_number_of_times_still_join() {
+    let run = |a_loops: i64, b_loops: i64, generation_only: bool| {
+        let mut b = GraphBuilder::new();
+        let scope = ir::ScopeId::new(0);
+        let start = b.add_step("start", scope, NOOP);
+        let arm_a = b.add_step("arm_a", scope, NOOP);
+        let arm_b = b.add_step("arm_b", scope, NOOP);
+        // Arm a closes through a review: its loop goes arm_a -> fix_a -> arm_a.
+        let fix_a = b.add_step("fix_a", scope, NOOP);
+        let join = b.add_step("join", scope, NOOP);
+        let end = b.add_step("end", scope, NOOP);
+        for arm in [arm_a, arm_b] {
+            b.set_join(arm, JoinPolicy::Any);
+            b.set_budget(arm, Budget::looped(8));
+        }
+        let (zero, bump, a_more, b_more) = {
+            let e = b.exprs();
+            let zero = e.lit(0);
+            let output = e.var("output");
+            let one = e.lit(1);
+            let bump = e.binary(BinOp::Add, output, one);
+            let output = e.var("output");
+            let a_limit = e.lit(a_loops);
+            let a_more = e.binary(BinOp::Lt, output, a_limit);
+            let output = e.var("output");
+            let b_limit = e.lit(b_loops);
+            let b_more = e.binary(BinOp::Lt, output, b_limit);
+            (zero, bump, a_more, b_more)
+        };
+        let to_a = b.next_edge_id();
+        let to_b = b.next_edge_id();
+        b.node_mut(start).routing = ir::Routing::fan_out(vec![
+            ir::Edge::always(to_a, arm_a).with_map(zero),
+            ir::Edge::always(to_b, arm_b).with_map(zero),
+        ]);
+        b.select(arm_a, vec![Arm::when(fix_a, a_more), Arm::always(join)]);
+        b.set_budget(fix_a, Budget::looped(8));
+        b.select(fix_a, vec![Arm::always(arm_a).with_map(bump).with_back()]);
+        b.select(arm_b, vec![
+            Arm::when(arm_b, b_more).with_map(bump).with_back(),
+            Arm::always(join),
+        ]);
+        b.set_join(join, JoinPolicy::All);
+        b.link(join, end);
+        let mut graph = b.build();
+        if generation_only {
+            graph = graph.with_generation_only_joins();
+        }
+        validate(&graph).expect("valid");
+
+        let mut h = Harness::new(graph).respond_with(|info| match info.base.as_str() {
+            "arm_a" | "arm_b" | "fix_a" => Outcome::success(info.input()),
+            _ => Outcome::success(Value::Null),
+        });
+        let status = h.run();
+        h.verify_replay();
+        (status, h)
+    };
+
+    for (a_loops, b_loops) in [(2, 0), (0, 3), (1, 1), (3, 4)] {
+        let (status, h) = run(a_loops, b_loops, false);
+        let shape = format!("arm a loops {a_loops} times, arm b {b_loops}");
+        assert_eq!(status, RunStatus::Success, "{shape}");
+        assert_eq!(
+            h.start_count("arm_a"),
+            usize::try_from(a_loops + 1).unwrap(),
+            "{shape}"
+        );
+        assert_eq!(
+            h.start_count("arm_b"),
+            usize::try_from(b_loops + 1).unwrap(),
+            "{shape}"
+        );
+        assert_eq!(h.start_count("join"), 1, "{shape}");
+        assert_eq!(h.start_count("end"), 1, "{shape}");
+        assert_eq!(h.state.pending_count(), 0, "{shape}: nothing is stranded");
+        let join_generation: Vec<u32> = h
+            .state
+            .history()
+            .iter()
+            .filter(|r| r.name == "join")
+            .map(|r| r.generation.raw())
+            .collect();
+        assert_eq!(
+            join_generation,
+            vec![u32::try_from(a_loops.max(b_loops)).unwrap()],
+            "{shape}: the join fires in the later arm's generation"
+        );
+    }
+    // A graph that asks for generation-only joins keeps the original rule, so a
+    // log recorded under it replays as recorded: arms that looped a different
+    // number of times never meet, and both tokens stay parked at the join.
+    for (a_loops, b_loops) in [(2, 0), (0, 3), (3, 4)] {
+        let (_, h) = run(a_loops, b_loops, true);
+        let shape = format!("generation-only joins, arm a loops {a_loops} times, arm b {b_loops}");
+        assert_eq!(h.start_count("join"), 0, "{shape}: the join is stranded");
+        assert_eq!(h.start_count("end"), 0, "{shape}");
+        let waiting: Vec<u32> = h
+            .state
+            .pending_tokens()
+            .map(|((_, generation), _)| generation.raw())
+            .collect();
+        assert_eq!(
+            waiting,
+            vec![
+                u32::try_from(a_loops.min(b_loops)).unwrap(),
+                u32::try_from(a_loops.max(b_loops)).unwrap()
+            ],
+            "{shape}: each arm waits in its own generation"
+        );
+    }
+    // Equal loops meet under either rule.
+    let (status, h) = run(1, 1, true);
+    assert_eq!((status, h.start_count("join")), (RunStatus::Success, 1));
+}
+
 /// An entry node has no incoming edges: it is seeded, and its join never
 /// blocks.
 #[test]
