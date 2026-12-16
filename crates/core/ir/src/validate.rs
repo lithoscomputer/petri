@@ -375,9 +375,10 @@ pub enum ValidationWarning<S = Live> {
     RunOnCancelExpansion { node: NodeId<S> },
     #[error(
         "node {node} joins an edge from node {inside}, which a loop reaches, with an edge from \
-         node {outside}, which no loop reaches. A token keeps the generation its loop gave it, \
-         and a join matches tokens of one generation, so once the loop has iterated the two \
-         never meet: node {node} waits forever, and the run can still report success"
+         node {outside}, which no loop reaches, and no fan-out starts both. A token keeps the \
+         generation its loop gave it, and outside one fan-out's branches a join matches tokens \
+         of one generation, so once the loop has iterated the two never meet: node {node} \
+         waits forever"
     )]
     JoinAcrossGenerations {
         node:    NodeId<S>,
@@ -413,8 +414,9 @@ impl<S> ValidationWarning<S> {
             ),
             Self::RunOnCancelExpansion { .. } => None,
             Self::JoinAcrossGenerations { .. } => Some(
-                "the join fires only when the loop exits in its first iteration; nothing yet \
-                 waits for a loop and a path outside it together (engine-spec.md §14)",
+                "the join fires only when the loop exits in its first iteration; start both \
+                 paths from one fan-out so the join matches them whatever the loop did \
+                 (engine-spec.md §14)",
             ),
         }
     }
@@ -1274,9 +1276,10 @@ fn check_scope_reentry<S>(graph: &GraphBody<S>, warnings: &mut Vec<ValidationWar
 /// and an edge from a node no loop reaches can therefore fire only when the
 /// loop exits in generation 0. Loop heads are left to invariant 8.
 ///
-/// The warning is not exact: it also fires for a loop that happens never to
-/// iterate, and it misses a join between two loops that exit in different
-/// generations.
+/// Branches that one fan-out starts are exempt: the engine joins the tokens of
+/// one split whatever loops each branch took, in the latest generation among
+/// them. The warning is not exact: it also fires for a loop that happens never
+/// to iterate.
 fn check_join_across_generations<S>(
     graph: &GraphBody<S>,
     warnings: &mut Vec<ValidationWarning<S>>,
@@ -1329,6 +1332,30 @@ fn check_join_across_generations<S>(
             continue;
         };
         if need.is_some_and(|need| inside.len() >= need || outside.len() >= need) {
+            continue;
+        }
+        // Branches of one fan-out meet at their join whatever loops each took:
+        // the engine matches them by the split, not by generation.
+        let sources: BTreeSet<NodeId<S>> =
+            inside.iter().chain(&outside).map(|(id, _)| *id).collect();
+        let joined_by_split = graph
+            .nodes
+            .iter()
+            .filter(|split| split.routing.groups.len() > 1 && split.id != node.id)
+            .any(|split| {
+                let mut seen = BTreeSet::new();
+                let mut queue = VecDeque::from([split.id]);
+                while let Some(at) = queue.pop_front() {
+                    if at == node.id || !seen.insert(at) {
+                        continue;
+                    }
+                    if let Some(next) = successors.get(&at) {
+                        queue.extend(next.iter().copied());
+                    }
+                }
+                sources.iter().all(|source| seen.contains(source))
+            });
+        if joined_by_split {
             continue;
         }
         warnings.push(ValidationWarning::JoinAcrossGenerations {
