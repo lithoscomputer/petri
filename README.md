@@ -7,7 +7,7 @@ A Rust workflow engine for running CI and AI agent workflows, embedded in your a
 
 ```sh
 cargo install --locked --git https://github.com/lithoscomputer/petri --branch main petri-cli
-cargo install --locked --git https://github.com/lithoscomputer/sandbox-driver --rev 691cb4e5b8425434c1fe24becc47962a4fae9ce4 sandbox-driver-host
+cargo install --locked --git https://github.com/lithoscomputer/sandbox-driver --rev 2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7 sandbox-driver-host
 ```
 
 Save this as `hello.yml`:

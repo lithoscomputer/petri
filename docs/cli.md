@@ -15,7 +15,7 @@ mode by default.
 Install additional providers at the same revision as the host plugin:
 
 ```sh
-cargo install --locked --git https://github.com/lithoscomputer/sandbox-driver --rev 691cb4e5b8425434c1fe24becc47962a4fae9ce4 sandbox-driver-docker sandbox-driver-daytona
+cargo install --locked --git https://github.com/lithoscomputer/sandbox-driver --rev 2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7 sandbox-driver-docker sandbox-driver-daytona
 ```
 
 Docker needs a running daemon. Daytona needs account credentials. Release
