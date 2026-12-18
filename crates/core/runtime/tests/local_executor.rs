@@ -83,7 +83,8 @@ async fn a_local_host_scope_is_bound_to_a_runner() {
 
 /// Host scope: a one-shot container runs in the scope's world — its output is
 /// captured, its exit code is the container's, and the scope workspace is
-/// mounted where the runner says it is.
+/// mounted where the runner says it is. What a root action leaves there,
+/// a directory included, goes with the workspace when the scope ends.
 #[tokio::test]
 async fn a_one_shot_container_runs_in_a_host_scope() {
     if !is_docker_ready().await {
@@ -102,7 +103,7 @@ async fn a_one_shot_container_runs_in_a_host_scope() {
     let spec = OneShotContainer::registry(IMAGE).with_args(&[
         "sh",
         "-c",
-        "echo one-shot ran; echo mark > /workspace/mark",
+        "echo one-shot ran; echo mark > /workspace/mark; mkdir /workspace/sub; echo x > /workspace/sub/file",
     ]);
     let mut process = runner.run(spec).await.expect("docker run");
     let lines = drain(&mut process).await;
@@ -116,6 +117,10 @@ async fn a_one_shot_container_runs_in_a_host_scope() {
 
     let report = executor.release(handle, ScopeOutcome::Succeeded).await;
     assert!(report.is_clean(), "{report:?}");
+    assert!(
+        !dir.workspace().join("sub").exists(),
+        "the workspace and the action's directory in it were removed"
+    );
 }
 
 /// Container scope: the handle carries a runner too, and its one-shots see the
