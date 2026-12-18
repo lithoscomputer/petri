@@ -4,10 +4,10 @@
 //! one durable lease per workspace on the sandbox it gets. Providers own
 //! process execution, files, one-shot containers, and cleanup; Petri names
 //! environments and stores references, and never builds a provider's recipe.
-//! [`RoutingExecutor`] also recovers old action hosts and refuses new Host
-//! container actions until portable host-workspace mounts are available.
-//! It is what the runtime registers. [`HostExecutor`] is a convenience wrapper
-//! for standalone Host execution.
+//! [`RoutingExecutor`] adds what a process scope on a host directory needs
+//! beside its sandbox (an action host for Docker actions) and is what the
+//! runtime registers. [`HostExecutor`] is a convenience wrapper for standalone
+//! Host execution.
 //!
 //! Host, Docker and Daytona are built-in providers linked into this crate and
 //! registered with [`sandbox_driver::Registry::builtin`]

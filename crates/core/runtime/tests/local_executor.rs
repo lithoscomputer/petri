@@ -81,10 +81,15 @@ async fn a_local_host_scope_is_bound_to_a_runner() {
     assert!(report.is_clean(), "{report:?}");
 }
 
-/// Host actions must not run in an unrelated workspace while portable
-/// host-workspace mounts are unavailable.
+/// Host scope: a one-shot container runs in the scope's world — its output is
+/// captured, its exit code is the container's, and the scope workspace is
+/// mounted where the runner says it is. What a root action leaves there,
+/// a directory included, goes with the workspace when the scope ends.
 #[tokio::test]
-async fn a_host_action_refuses_the_missing_workspace_mount() {
+async fn a_one_shot_container_runs_in_a_host_scope() {
+    if !is_docker_ready().await {
+        return;
+    }
     let dir = RunDir::new("local-one-shot");
     let executor = local(&dir);
     let handle = executor
@@ -98,20 +103,24 @@ async fn a_host_action_refuses_the_missing_workspace_mount() {
     let spec = OneShotContainer::registry(IMAGE).with_args(&[
         "sh",
         "-c",
-        "echo one-shot ran; echo mark > /workspace/mark",
+        "echo one-shot ran; echo mark > /workspace/mark; mkdir /workspace/sub; echo x > /workspace/sub/file",
     ]);
-    let Err(error) = runner.run(spec).await else {
-        panic!("a Host action must not run without its workspace mount");
-    };
+    let mut process = runner.run(spec).await.expect("docker run");
+    let lines = drain(&mut process).await;
+    let status = process.wait().await.expect("wait");
+    assert!(status.is_success(), "{status:?} {lines:?}");
+    assert!(lines.iter().any(|l| l == "one-shot ran"), "{lines:?}");
     assert!(
-        error.to_string().contains("host-workspace mount"),
-        "{error}"
+        dir.workspace().join("mark").exists(),
+        "the scope workspace is mounted at the runner's workspace path"
     );
-    assert!(!dir.workspace().join("mark").exists());
-    assert!(!dir.path().join("scopes/scope-0/action-host").exists());
 
     let report = executor.release(handle, ScopeOutcome::Succeeded).await;
     assert!(report.is_clean(), "{report:?}");
+    assert!(
+        !dir.workspace().join("sub").exists(),
+        "the workspace and the action's directory in it were removed"
+    );
 }
 
 /// Container scope: the handle carries a runner too, and its one-shots see the
@@ -156,7 +165,6 @@ async fn a_pure_docker_scope_is_bound_to_a_runner() {
 /// The cancel path: a signalled one-shot dies, `--rm` removes it, and nothing
 /// of it is left under the scope's one-shot prefix.
 #[tokio::test]
-#[ignore = "sandbox-driver lacks portable host-workspace mounts"]
 async fn a_signalled_one_shot_dies_and_leaves_nothing() {
     if !is_docker_ready().await {
         return;
@@ -205,7 +213,6 @@ async fn a_signalled_one_shot_dies_and_leaves_nothing() {
 /// action host; the next acquire of the same scope over the same run dir
 /// sweeps both away, and release sweeps whatever a live run abandons.
 #[tokio::test]
-#[ignore = "sandbox-driver lacks portable host-workspace mounts"]
 async fn crash_leftovers_are_fenced_by_acquire_and_swept_by_release() {
     if !is_docker_ready().await {
         return;
