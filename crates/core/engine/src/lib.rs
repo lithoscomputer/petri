@@ -38,7 +38,7 @@ pub use log::{
     CANCEL_ESCALATION_KEY, EventLog, EventOrigin, EventRecord, InvalidRecords, LOG_VERSION,
     UnsupportedLogVersion,
 };
-pub use replay::{ReplayMismatch, ResumePoint, replay, resume, verify_replay};
+pub use replay::{Replay, ReplayMismatch, ResumePoint, replay, resume, verify_replay};
 pub use splice::{INVALID_SPLICE_CLASS, reject_splices};
 pub use state::{
     AdmissionKey, AppliedSplice, BatchPolicy, CancelScope, EngineState, Firing, FiringRecord,
