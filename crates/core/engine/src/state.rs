@@ -6,7 +6,8 @@ use std::fmt;
 
 use ir::{
     Attempt, CancelScopeId, Completion, EdgeId, EdgeTransition, EvalError, FiringId, Generation,
-    Graph, Node, NodeId, NodeRecord, Outcome, RunContext, RunStatus, ScopeId, Status, Token, Value,
+    Graph, JoinPolicy, Node, NodeId, NodeRecord, Outcome, RunContext, RunStatus, ScopeId, Status,
+    Token, Value,
 };
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
@@ -36,6 +37,37 @@ pub struct Firing {
     pub awaiting_retry: bool,
     /// A `Control::Cancel` has been delivered; the outcome will not be routed.
     pub cancelling:     bool,
+}
+
+/// One AND-split a token descends from: the firing that emitted two or more
+/// tokens at once (a fan-out), with the node and generation it fired in, and
+/// the edge out of it that starts the token's branch.
+///
+/// A token's lineage is the stack of splits it descends from, innermost last.
+/// An `All` or `Quorum` join matches tokens from different branches of one
+/// split, whatever loops each branch took in between, and fires in the latest
+/// generation among them, so everything downstream stays later than every
+/// branch. Derived in `apply` from the log, never logged itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SplitFrame {
+    pub node:       NodeId,
+    pub firing:     FiringId,
+    pub generation: Generation,
+    pub branch:     EdgeId,
+}
+
+impl SplitFrame {
+    fn same_split(&self, other: &Self) -> bool {
+        self.firing == other.firing
+    }
+}
+
+/// The lineage of the tokens one firing emitted: what it inherited from its
+/// inputs, plus itself on top when it was a split.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct EmittedLineage {
+    inherited: Vec<SplitFrame>,
+    split:     Option<(NodeId, Generation)>,
 }
 
 /// One unresolved durable admission command.
@@ -343,15 +375,31 @@ pub struct EngineState {
     /// Tokens waiting on a join: node, then generation, then edge. Nested
     /// rather than keyed by a `(node, generation)` tuple so the whole state
     /// serializes to JSON, where a map key has to be a primitive.
-    pending:        BTreeMap<NodeId, BTreeMap<Generation, BTreeMap<EdgeId, Token>>>,
+    pending:           BTreeMap<NodeId, BTreeMap<Generation, BTreeMap<EdgeId, Token>>>,
     /// `(node, generation)` pairs that already fired. Later tokens for them are
     /// dropped, which is what makes `JoinPolicy::Any` fire exactly once.
-    fired:          BTreeSet<(NodeId, Generation)>,
+    fired:             BTreeSet<(NodeId, Generation)>,
     /// Synthetic forced entries bypass their node's ordinary join once.
     #[serde(default)]
-    forced_entries: BTreeSet<(NodeId, Generation)>,
+    forced_entries:    BTreeSet<(NodeId, Generation)>,
     /// Joins that are satisfied but held back by `max_parallel`.
-    deferred:       VecDeque<(NodeId, Generation)>,
+    deferred:          VecDeque<(NodeId, Generation)>,
+    /// The split lineage of the tokens each firing emitted, for firings whose
+    /// lineage is not empty. See [`SplitFrame`].
+    #[serde(default)]
+    emitted_lineage:   BTreeMap<FiringId, EmittedLineage>,
+    /// The lineage of the tokens an expansion seeds, by seed edge: a clone
+    /// region inherits the lineage of the firing that expanded it.
+    #[serde(default)]
+    seed_lineage:      BTreeMap<EdgeId, Vec<SplitFrame>>,
+    /// The lineage each expanding node's latest expansion inherits, until its
+    /// splice seeds the clones.
+    #[serde(default)]
+    expansion_lineage: BTreeMap<NodeId, Vec<SplitFrame>>,
+    /// Joins that already fired for the tokens of one split. A late branch of
+    /// a quorum is dropped, as a same-generation token is by `fired`.
+    #[serde(default)]
+    fired_splits:      BTreeSet<(NodeId, FiringId)>,
 
     live:               BTreeMap<FiringId, Firing>,
     firing_counts:      BTreeMap<NodeId, u32>,
@@ -445,6 +493,10 @@ impl EngineState {
             fired: BTreeSet::new(),
             forced_entries: BTreeSet::new(),
             deferred: VecDeque::new(),
+            emitted_lineage: BTreeMap::new(),
+            seed_lineage: BTreeMap::new(),
+            expansion_lineage: BTreeMap::new(),
+            fired_splits: BTreeSet::new(),
             live: BTreeMap::new(),
             firing_counts: BTreeMap::new(),
             history: Vec::new(),
@@ -1234,6 +1286,224 @@ impl EngineState {
             clone_bindings,
             superseded: false,
         });
+    }
+
+    /// The split lineage a token carries, innermost split last.
+    pub fn token_lineage(&self, token: &Token) -> Vec<SplitFrame> {
+        if token.from == FiringId::new(0) {
+            return self
+                .seed_lineage
+                .get(&token.edge)
+                .cloned()
+                .unwrap_or_default();
+        }
+        let Some(emitted) = self.emitted_lineage.get(&token.from) else {
+            return Vec::new();
+        };
+        let mut lineage = emitted.inherited.clone();
+        if let Some((node, generation)) = emitted.split {
+            lineage.push(SplitFrame {
+                node,
+                firing: token.from,
+                generation,
+                branch: token.edge,
+            });
+        }
+        lineage
+    }
+
+    /// The lineage a firing of `node` on these inputs inherits: its first
+    /// input's, less the innermost split when the node is the `All` or
+    /// `Quorum` join that brings that split's branches back together.
+    pub(crate) fn input_lineage(&self, node: &Node, inputs: &[Token]) -> Vec<SplitFrame> {
+        let Some(first) = inputs.first() else {
+            return Vec::new();
+        };
+        let mut lineage = self.token_lineage(first);
+        if let Some(top) = lineage.last().copied()
+            && self.joins_split(node, inputs, &top)
+        {
+            lineage.pop();
+        }
+        lineage
+    }
+
+    /// Whether this firing of an `All` or `Quorum` join brings branches of the
+    /// split `top` together: every input from that split, from two or more of
+    /// its branches. A join inside one branch (a `for_each` collector) keeps
+    /// the frame for the branch's own fan-in.
+    fn joins_split(&self, node: &Node, inputs: &[Token], top: &SplitFrame) -> bool {
+        if !matches!(node.join, JoinPolicy::All | JoinPolicy::Quorum { .. }) || inputs.len() < 2 {
+            return false;
+        }
+        let mut branches = BTreeSet::new();
+        for token in inputs {
+            match self.token_lineage(token).last() {
+                Some(frame) if frame.same_split(top) => {
+                    branches.insert(frame.branch);
+                }
+                _ => return false,
+            }
+        }
+        branches.len() > 1
+    }
+
+    /// Record the lineage of the tokens a firing emits. A firing that emits
+    /// two or more tokens at once is a split: each of its tokens carries it on
+    /// top, with the token's own edge as the branch. A split node that fires
+    /// again (a loop around a fan-out) drops its older frame rather than
+    /// nesting inside it.
+    pub(crate) fn record_emitted_lineage(
+        &mut self,
+        firing: FiringId,
+        node: NodeId,
+        generation: Generation,
+        mut inherited: Vec<SplitFrame>,
+        emitted: usize,
+    ) {
+        // A token back at a split node starts a new round of that split, whether
+        // or not this firing splits again: its branches are not the old ones.
+        if let Some(at) = inherited.iter().position(|frame| frame.node == node) {
+            inherited.truncate(at);
+        }
+        let split = (emitted > 1).then_some((node, generation));
+        if split.is_some() || !inherited.is_empty() {
+            self.emitted_lineage
+                .insert(firing, EmittedLineage { inherited, split });
+        }
+    }
+
+    pub(crate) fn set_expansion_lineage(&mut self, node: NodeId, lineage: Vec<SplitFrame>) {
+        if lineage.is_empty() {
+            self.expansion_lineage.remove(&node);
+        } else {
+            self.expansion_lineage.insert(node, lineage);
+        }
+    }
+
+    /// Clone seeds inherit the lineage of the firing that expanded `owner`.
+    pub(crate) fn inherit_seed_lineage(&mut self, owner: NodeId, seed: EdgeId) {
+        if let Some(lineage) = self.expansion_lineage.get(&owner).cloned() {
+            self.seed_lineage.insert(seed, lineage);
+        }
+    }
+
+    /// Where a token arriving at an `All` or `Quorum` join waits when it joins
+    /// the other branches of its innermost split: the bucket already holding
+    /// tokens of that split from other branches only, moved to the later of
+    /// the two generations. The clones of one `for_each` expansion are
+    /// branches too, matched by the expansion they came from. A branch that
+    /// took a back edge carries a later generation than its siblings, so
+    /// without this its token and theirs wait apart and the join never fills.
+    /// `None` keeps the token in its own generation, as for every token
+    /// outside a split. A bucket is moved only to a key that is still free, so
+    /// nothing already parked, fired or retracted is touched.
+    pub(crate) fn split_join_generation(
+        &mut self,
+        node: NodeId,
+        join: JoinPolicy,
+        token: &Token,
+    ) -> Option<Generation> {
+        if !matches!(join, JoinPolicy::All | JoinPolicy::Quorum { .. }) {
+            return None;
+        }
+        // Branches arrive from different nodes. Two tokens from one node are
+        // two of its firings, not two branches: they never meet.
+        let source = self.graph.edge_source(token.edge);
+        let buckets = self.pending.get(&node)?;
+        let other_sources = |tokens: &BTreeMap<EdgeId, Token>| {
+            !tokens.contains_key(&token.edge)
+                && !tokens
+                    .keys()
+                    .any(|edge| self.graph.edge_source(*edge) == source)
+        };
+        let by_split = self.token_lineage(token).last().copied().and_then(|top| {
+            buckets.iter().find(|(_, tokens)| {
+                if !other_sources(tokens) {
+                    return false;
+                }
+                let frames: Vec<Option<SplitFrame>> = tokens
+                    .values()
+                    .map(|parked| self.token_lineage(parked).last().copied())
+                    .collect();
+                frames
+                    .iter()
+                    .any(|frame| frame.is_some_and(|frame| frame.same_split(&top)))
+                    && frames.iter().all(|frame| {
+                        frame.is_none_or(|frame| {
+                            !frame.same_split(&top) || frame.branch != top.branch
+                        })
+                    })
+            })
+        });
+        let batch = source.and_then(|source| self.expansion_batch(source));
+        let by_expansion = || {
+            let batch = batch?;
+            buckets.iter().find(|(_, tokens)| {
+                other_sources(tokens)
+                    && tokens.keys().all(|edge| {
+                        self.graph
+                            .edge_source(*edge)
+                            .and_then(|parked| self.expansion_batch(parked))
+                            == Some(batch)
+                    })
+            })
+        };
+        let (&found, _) = by_split.or_else(by_expansion)?;
+        let target = found.max(token.generation);
+        if target == found {
+            return Some(found);
+        }
+        let blocked = buckets.contains_key(&target)
+            || self.fired.contains(&(node, target))
+            || self.forced_entries.contains(&(node, found))
+            || self.deferred.contains(&(node, found))
+            || self.is_admission_retracted(node, target);
+        if blocked {
+            return None;
+        }
+        let buckets = self.pending.get_mut(&node)?;
+        let mut moved = buckets.remove(&found)?;
+        for parked in moved.values_mut() {
+            parked.generation = target;
+        }
+        buckets.insert(target, moved);
+        Some(target)
+    }
+
+    /// Whether this join already fired for the branches of the token's
+    /// innermost split.
+    pub(crate) fn split_already_joined(
+        &self,
+        node: NodeId,
+        join: JoinPolicy,
+        token: &Token,
+    ) -> bool {
+        matches!(join, JoinPolicy::All | JoinPolicy::Quorum { .. })
+            && self
+                .token_lineage(token)
+                .last()
+                .is_some_and(|top| self.fired_splits.contains(&(node, top.firing)))
+    }
+
+    /// Remember the split a join brought back together as it fired.
+    pub(crate) fn mark_split_joined(&mut self, node: &Node, inputs: &[Token]) {
+        let Some(top) = inputs
+            .first()
+            .and_then(|first| self.token_lineage(first).last().copied())
+        else {
+            return;
+        };
+        if self.joins_split(node, inputs, &top) {
+            self.fired_splits.insert((node.id, top.firing));
+        }
+    }
+
+    /// The `for_each` expansion batch a clone node came from, if it is one.
+    fn expansion_batch(&self, node: NodeId) -> Option<SpliceBatchId> {
+        self.splice_for_node(node)
+            .filter(|splice| splice.origin == SpliceOrigin::Expansion)
+            .map(|splice| splice.batch)
     }
 
     pub(crate) fn splice_for_node(&self, node: NodeId) -> Option<&AppliedSplice> {
