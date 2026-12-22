@@ -20,8 +20,9 @@
 //! already holds a block. Every held block is recorded then, in stream
 //! order, ahead of the event that ended it. A block still streaming is
 //! recorded in pieces, once it has been held for [`MAX_HELD`] or has grown
-//! to [`MAX_BLOCK_BYTES`], so a long answer keeps reaching the log, its
-//! observers and the stall watchdog while it streams.
+//! to [`MAX_BLOCK_BYTES`], so a long answer keeps reaching the log and its
+//! observers while it streams. The sink reports each arriving fragment as
+//! live activity separately, so buffering cannot exhaust a short stall budget.
 //!
 //! What this gives up: a fragment is acknowledged to Pebble when it is
 //! held, before it is in the log. A node that is killed loses the fragments

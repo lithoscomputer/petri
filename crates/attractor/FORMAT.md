@@ -1528,6 +1528,9 @@ their own.
 
 **Stall watchdog** (`stall_timeout`, default 30 m, `0s` disables). The
 standalone host installs `execution::watchdog::StallWatchdog` as an observer.
+Buffered native-agent fragments report live activity on arrival, independently
+of when their blocks are recorded. These notifications have no payload, are not
+stored or replayed, and stop when the attempt closes its progress channel.
 Any engine or lifecycle record of any execution is activity. A question
 pending with the host parks the clock: a run waiting on a person is blocked,
 not stalled. When the last pending question is answered the run gets a full

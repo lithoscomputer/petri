@@ -836,6 +836,10 @@ impl EventSink for PetriEvents {
         // fragment is held, not recorded on its own.
         let mut held = self.deltas.lock().await;
         let fold = held.fold(event, Instant::now());
+        if fold.held {
+            // Buffering must not hide incoming output from the watchdog.
+            self.sender.activity();
+        }
         for block in &fold.blocks {
             self.envelope(block).await?;
         }
