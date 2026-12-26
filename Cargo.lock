@@ -1888,7 +1888,7 @@ dependencies = [
 [[package]]
 name = "pebble-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#3d1af917286daabe561c35baf5625c18c33e8948"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#b013cdcc04f68e900ee04385c4cf5c4c06780e1e"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1905,7 +1905,7 @@ dependencies = [
 [[package]]
 name = "pebble-coding-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#3d1af917286daabe561c35baf5625c18c33e8948"
+source = "git+https://github.com/lithoscomputer/pebble.git?branch=sandbox-driver-new-api#b013cdcc04f68e900ee04385c4cf5c4c06780e1e"
 dependencies = [
  "async-trait",
  "futures-util",
