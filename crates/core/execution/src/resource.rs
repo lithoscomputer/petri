@@ -330,11 +330,16 @@ impl ResourceStore {
     }
 }
 
-/// Run `operation` on `store`, under its lock, in a task of its own, so it
+/// Run `operation` on `store`, under its lock, so that once it starts it
 /// finishes even when the caller is dropped. A write cut off between its
 /// append and its bookkeeping leaves a record on disk that memory does not
 /// know, and the next write then claims that record's seq; callers whose
 /// tasks can be aborted (a scope's acquire, on release) write through here.
+///
+/// The caller takes the lock itself and hands it to the task: dropped while
+/// it waits, it writes nothing, and dropped later, whoever locks next sees
+/// the finished write. A task that took the lock could land its write after
+/// the release that aborted its caller.
 pub(crate) async fn write_to_completion<T, F>(
     store: &Arc<Mutex<ResourceStore>>,
     operation: impl FnOnce(OwnedMutexGuard<ResourceStore>) -> F + Send + 'static,
@@ -343,9 +348,8 @@ where
     T: Send + 'static,
     F: Future<Output = Result<T, ResourceError>> + Send + 'static,
 {
-    let store = Arc::clone(store);
-    let task = tokio::spawn(async move { operation(store.lock_owned().await).await });
-    match task.await {
+    let store = Arc::clone(store).lock_owned().await;
+    match tokio::spawn(operation(store)).await {
         Ok(result) => result,
         Err(error) => match error.try_into_panic() {
             Ok(panic) => panic::resume_unwind(panic),
@@ -359,8 +363,8 @@ where
 /// The resource store as the sandbox lease manager's ledger. The
 /// coordinator reserves every lease first; an unknown lease here is a
 /// caller that acquired without one, and is refused rather than invented.
-/// Every write resolves once its record is in the store, and completes even
-/// when its caller is dropped.
+/// Every write resolves once its record is in the store, and one that has
+/// started completes even when its caller is dropped.
 #[derive(Clone)]
 pub struct ResourceLedger(Arc<Mutex<ResourceStore>>);
 

@@ -4,13 +4,15 @@
 //! lease layer once turned a failed lease write into an acquire failure, so
 //! a store glitch failed the workflow.
 
+use std::future::ready;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::Event;
 use execution::{
     CoordinatorError, CoordinatorEvent, ExecutionId, InvocationId, LeaseState, ResourceLedger,
-    ResourceStore, SandboxAllocationKey, host, read_coordinator_log, read_execution_log,
+    ResourceStore, SandboxAllocationKey, SandboxLeaseId, host, read_coordinator_log,
+    read_execution_log,
 };
 use executor::WorkspaceId;
 use executor_sandbox::LeaseLedger as _;
@@ -216,11 +218,8 @@ impl RunLogs for StallingLogs {
     }
 }
 
-/// A release aborts a scope's acquire, which can be inside a lease write
-/// whose record has already landed. The write still finishes, so the
-/// release's own record takes the next seq instead of colliding with it.
-#[tokio::test]
-async fn a_lease_write_whose_caller_is_aborted_still_completes() {
+/// A run with one reserved lease, and the ledger over its stalling logs.
+async fn a_reserved_lease() -> (Arc<StallingLogs>, ResourceLedger, SandboxLeaseId) {
     let memory = MemoryRunStore::new();
     let key = RunKey::new("aborted-write");
     let inner = memory
@@ -253,6 +252,15 @@ async fn a_lease_write_whose_caller_is_aborted_still_completes() {
         .expect("reservation")
         .lease;
     let ledger = ResourceLedger::new(Arc::new(AsyncMutex::new(resources)));
+    (stalling, ledger, lease)
+}
+
+/// A release aborts a scope's acquire, which can be inside a lease write
+/// whose record has already landed. The write still finishes, so the
+/// release's own record takes the next seq instead of colliding with it.
+#[tokio::test]
+async fn a_lease_write_whose_caller_is_aborted_still_completes() {
+    let (stalling, ledger, lease) = a_reserved_lease().await;
 
     stalling.armed.store(true, Ordering::SeqCst);
     let acquire = tokio::spawn({
@@ -268,12 +276,31 @@ async fn a_lease_write_whose_caller_is_aborted_still_completes() {
         .stopped(lease)
         .await
         .expect("the release's write lands");
-    let record = ResourceStore::load(&logs)
+    let record = ResourceStore::load(&(stalling as Arc<dyn RunLogs>))
         .await
         .expect("the log reads")
         .resolve(lease)
         .expect("the lease is recorded")
         .clone();
     assert_eq!(record.state, LeaseState::Stopped);
+    assert_eq!(record.fingerprint.as_deref(), Some("fingerprint"));
+}
+
+/// An aborted lease write never lands behind the release's back: the next
+/// reader of the ledger, which decides what there is to clean up, sees it.
+#[tokio::test]
+async fn an_aborted_lease_write_lands_before_the_next_read() {
+    let (_logs, ledger, lease) = a_reserved_lease().await;
+    // Polled once, then dropped, before any task it spawned has run.
+    tokio::select! {
+        biased;
+        _ = ledger.allocating(lease, "host", "fingerprint") => panic!("the write was still pending"),
+        () = ready(()) => {}
+    }
+    let record = ledger
+        .lookup(lease)
+        .await
+        .expect("the ledger reads")
+        .expect("the lease is recorded");
     assert_eq!(record.fingerprint.as_deref(), Some("fingerprint"));
 }
