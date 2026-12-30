@@ -15,6 +15,7 @@
 //! lease is refused.
 
 use std::collections::BTreeMap;
+use std::panic;
 use std::sync::{Arc, Weak};
 
 use driver::RecordingClock;
@@ -25,7 +26,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use store::{LogId, Record, RunLogs};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::observe::StoreFailure;
 use crate::{ExecutionId, SandboxAllocationKey, SandboxLeaseId};
@@ -329,10 +330,41 @@ impl ResourceStore {
     }
 }
 
+/// Run `operation` on `store`, under its lock, so that once it starts it
+/// finishes even when the caller is dropped. A write cut off between its
+/// append and its bookkeeping leaves a record on disk that memory does not
+/// know, and the next write then claims that record's seq; callers whose
+/// tasks can be aborted (a scope's acquire, on release) write through here.
+///
+/// The caller takes the lock itself and hands it to the task: dropped while
+/// it waits, it writes nothing, and dropped later, whoever locks next sees
+/// the finished write. A task that took the lock could land its write after
+/// the release that aborted its caller.
+pub(crate) async fn write_to_completion<T, F>(
+    store: &Arc<Mutex<ResourceStore>>,
+    operation: impl FnOnce(OwnedMutexGuard<ResourceStore>) -> F + Send + 'static,
+) -> Result<T, ResourceError>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, ResourceError>> + Send + 'static,
+{
+    let store = Arc::clone(store).lock_owned().await;
+    match tokio::spawn(operation(store)).await {
+        Ok(result) => result,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => panic::resume_unwind(panic),
+            Err(error) => {
+                Err(store::StoreError::backend("the resource store", "append", error).into())
+            }
+        },
+    }
+}
+
 /// The resource store as the sandbox lease manager's ledger. The
 /// coordinator reserves every lease first; an unknown lease here is a
 /// caller that acquired without one, and is refused rather than invented.
-/// Every write resolves once its record is in the store.
+/// Every write resolves once its record is in the store, and one that has
+/// started completes even when its caller is dropped.
 #[derive(Clone)]
 pub struct ResourceLedger(Arc<Mutex<ResourceStore>>);
 
@@ -344,14 +376,13 @@ impl ResourceLedger {
     async fn update(
         &self,
         lease: SandboxLeaseId,
-        update: impl FnOnce(&mut SandboxResourceRecord) + Send,
+        update: impl FnOnce(&mut SandboxResourceRecord) + Send + 'static,
     ) -> Result<(), LedgerError> {
-        self.0
-            .lock()
-            .await
-            .update(lease, update)
-            .await
-            .map_err(|error| LedgerError(error.to_string()))
+        write_to_completion(&self.0, move |mut store| async move {
+            store.update(lease, update).await
+        })
+        .await
+        .map_err(|error| LedgerError(error.to_string()))
     }
 }
 
@@ -386,20 +417,23 @@ impl LeaseLedger for ResourceLedger {
         provider: &str,
         fingerprint: &str,
     ) -> Result<(), LedgerError> {
-        self.update(lease, |record| {
+        let provider = SmolStr::new(provider);
+        let fingerprint = SmolStr::new(fingerprint);
+        self.update(lease, move |record| {
             record.state = LeaseState::Allocating;
             record.pending = None;
-            record.provider = SmolStr::new(provider);
-            record.fingerprint = Some(SmolStr::new(fingerprint));
+            record.provider = provider;
+            record.fingerprint = Some(fingerprint);
         })
         .await
     }
 
     async fn live(&self, lease: SandboxLeaseId, resource_id: &str) -> Result<(), LedgerError> {
-        self.update(lease, |record| {
+        let resource_id = SmolStr::new(resource_id);
+        self.update(lease, move |record| {
             record.state = LeaseState::Live;
             record.pending = None;
-            record.resource_id = Some(SmolStr::new(resource_id));
+            record.resource_id = Some(resource_id);
         })
         .await
     }
@@ -409,7 +443,7 @@ impl LeaseLedger for ResourceLedger {
         lease: SandboxLeaseId,
         intent: PendingIntent,
     ) -> Result<(), LedgerError> {
-        self.update(lease, |record| record.pending = Some(intent))
+        self.update(lease, move |record| record.pending = Some(intent))
             .await
     }
 
