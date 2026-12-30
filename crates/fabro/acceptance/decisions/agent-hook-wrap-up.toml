@@ -1,0 +1,9 @@
+id = "agent-hook-wrap-up"
+title = "An agent hook's last tool round asks for a verdict"
+scenarios = ["*"]
+bundles = ["*"]
+fabro = "Runs at most `max_tool_rounds` model turns, executing the tools each asks for, and proceeds with a warning when the last one still asks for tools."
+petri = "Runs at most `max_tool_rounds` model turns, tools for all but the last. The last is Pebble's wrap-up: the model is told it can call no more tools and asked for its answer with tools ruled out, and that answer is the hook's verdict. A model that answers the wrap-up without text, or asks for tools anyway, fails open with Fabro's warning."
+user_visible_effect = "An agent hook that runs out of tool rounds usually decides on Petri where it proceeds on Fabro; the hook's activity carries `LimitReached`."
+reason = "A hook that runs out of rounds gives its verdict from what it found instead of letting the stage through unchecked (Pebble's tool-round limit behaviour, kept by decision)."
+acceptance = "Hook reports and events only; no projection difference. Tested by `petri-frontend-fabro::hooks::agent_hook_tool_rounds_are_a_hard_bound_with_a_wrap_up`."

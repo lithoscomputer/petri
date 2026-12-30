@@ -27,7 +27,7 @@ use execution::hooks::{
 use execution::host::{self, HostRun};
 use frontend::{CompileInputs, Lowered, MapFiles};
 use ir::{Graph, RunStatus, StepEvent, Value};
-use lithos_llm::types::{ErrorKind, Message, Role, Speed};
+use lithos_llm::types::{ErrorKind, Message, Role, Speed, ToolChoice};
 use pebble_coding_agent::test_support::{
     ScriptedCall, ScriptedCompletion, ScriptedFailure, ScriptedProvider, client_from, message_text,
     text_response, tool_call_response,
@@ -1659,13 +1659,15 @@ fn round_call() -> ScriptedCall {
 }
 
 /// `max_tool_rounds` is the hard bound Fabro's loop has, not advice to the
-/// model: an agent that keeps asking for tools runs that many model turns,
-/// its tools run for all but the last, and the hook fails open with the
-/// reference's warning, with the exhausted prompt's usage and events on the
-/// record. Zero rounds asks the model nothing. A verdict inside the budget
-/// decides as usual, and an unset bound leaves the default's room.
+/// model: the agent runs at most that many model turns, its tools run for all
+/// but the last, and the last is Pebble's wrap-up, which asks for the verdict
+/// with tools ruled out. A model that answers it decides the hook. A model
+/// that keeps asking for tools anyway fails open with the reference's
+/// warning, with the exhausted prompt's usage and events on the record. Zero
+/// rounds asks the model nothing. A verdict inside the budget decides as
+/// usual, and an unset bound leaves the default's room.
 #[tokio::test]
-async fn agent_hook_tool_rounds_are_a_hard_bound_that_fails_open() {
+async fn agent_hook_tool_rounds_are_a_hard_bound_with_a_wrap_up() {
     let hook_note = |customs: &Customs| {
         customs
             .hook_notes()
@@ -1697,7 +1699,8 @@ async fn agent_hook_tool_rounds_are_a_hard_bound_that_fails_open() {
     let b = hook_note(&customs);
     assert!(exhausted(&b), "{b}");
 
-    // One round: one model turn, which asks for tools; none runs.
+    // One round: the only model turn is the wrap-up. The model asks for
+    // tools anyway, so none runs and the hook proceeds.
     let (dir, report, customs, provider) =
         run_bounded_agent_hook("hooks-rounds-one", Some(1), vec![round_call(); 4]).await;
     let ws = workspace(&dir);
@@ -1725,7 +1728,7 @@ async fn agent_hook_tool_rounds_are_a_hard_bound_that_fails_open() {
     );
 
     // Several rounds: as many model turns as rounds, tools for all but the
-    // last, then proceed.
+    // last; the model ignores the wrap-up, so the hook proceeds.
     let (dir, report, customs, provider) =
         run_bounded_agent_hook("hooks-rounds-three", Some(3), vec![round_call(); 6]).await;
     let ws = workspace(&dir);
@@ -1762,6 +1765,43 @@ async fn agent_hook_tool_rounds_are_a_hard_bound_that_fails_open() {
     let b = hook_note(&customs);
     assert_eq!(b["hooks"][0]["state"], "executed", "{b}");
     assert_eq!(b["decision"]["reason"], "no", "{b}");
+
+    // The bound reached: the last turn is the wrap-up, offered no tools and
+    // told why, and the model's answer there is the verdict.
+    let (dir, report, customs, provider) =
+        run_bounded_agent_hook("hooks-rounds-wrap-up", Some(2), vec![
+            round_call(),
+            ScriptedCall::response(text_response(r#"{"ok": false, "reason": "out of rounds"}"#)),
+        ])
+        .await;
+    let ws = workspace(&dir);
+    assert_eq!(
+        report.status,
+        RunStatus::Failed,
+        "the wrap-up's block fails the stage"
+    );
+    assert!(!ws.join("b.txt").exists());
+    assert_eq!(line_count(&ws.join("rounds.log")), 1, "one tool round ran");
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2, "two model turns");
+    assert_ne!(requests[0].tool_choice(), Some(&ToolChoice::None));
+    assert_eq!(
+        requests[1].tool_choice(),
+        Some(&ToolChoice::None),
+        "the wrap-up rules tools out"
+    );
+    let told = message_text(requests[1].messages().last().expect("wrap-up turn"));
+    assert!(told.contains("cannot call any more tools"), "{told}");
+    let b = hook_note(&customs);
+    assert_eq!(b["hooks"][0]["state"], "executed", "{b}");
+    assert_eq!(b["decision"]["reason"], "out of rounds", "{b}");
+    assert!(
+        customs
+            .hook_activity()
+            .iter()
+            .any(|(_, a)| variant(&a["envelope"]).as_deref() == Some("LimitReached")),
+        "the limit is on the record"
+    );
 
     // Unset: the default's fifty rounds leave room for a longer look.
     let (dir, report, customs, provider) =
