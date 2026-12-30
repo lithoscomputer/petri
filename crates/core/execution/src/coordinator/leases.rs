@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 
 use super::start::invoke_error;
 use super::{Coordinator, CoordinatorError};
+use crate::resource::write_to_completion;
 use crate::{
     CoordinatorEvent, CoordinatorStore, ExecutionId, ExecutionLogWriter, GraphDigest,
     HOST_PROVIDER, InvocationId, InvokeError, ParentCallKey, ResourceError, ResourceStore,
@@ -117,24 +118,25 @@ impl ScopeLeaseAllocator for InvocationLeaseAllocator {
             scope:      identity,
         };
         let runtime = spec.runtime.clone();
-        let assignment = {
-            let mut resources = self.resources.lock().await;
+        // The acquire task running this can be aborted by a release.
+        let assignment = write_to_completion(&self.resources, move |mut resources| async move {
             let record = resources
                 .reserve_scope(allocation, &provider, runtime, introduced_by)
-                .await
-                .map_err(|source| match source {
-                    ResourceError::Store(_) => store_failed(&source),
-                    other => error(&other),
-                })?;
+                .await?;
             if record.state == crate::LeaseState::Deleted {
-                return Err(error(&ResourceError::DeletedLease(record.lease)));
+                return Err(ResourceError::DeletedLease(record.lease));
             }
-            ScopeLease {
+            Ok(ScopeLease {
                 lease:     record.lease,
                 workspace: record.workspace.clone(),
                 provider:  record.provider.clone(),
-            }
-        };
+            })
+        })
+        .await
+        .map_err(|source| match source {
+            ResourceError::Store(_) => store_failed(&source),
+            other => error(&other),
+        })?;
         self.acquired
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

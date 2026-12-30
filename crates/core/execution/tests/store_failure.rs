@@ -4,17 +4,23 @@
 //! lease layer once turned a failed lease write into an acquire failure, so
 //! a store glitch failed the workflow.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::Event;
 use execution::{
-    CoordinatorError, CoordinatorEvent, ExecutionId, host, read_coordinator_log, read_execution_log,
+    CoordinatorError, CoordinatorEvent, ExecutionId, InvocationId, LeaseState, ResourceLedger,
+    ResourceStore, SandboxAllocationKey, host, read_coordinator_log, read_execution_log,
 };
-use ir::{GraphBuilder, RunStatus, ScopeId};
+use executor::WorkspaceId;
+use executor_sandbox::LeaseLedger as _;
+use ir::{GraphBuilder, RunStatus, RuntimeSpec, ScopeId};
 use runtime::{RunOptions, Runtime};
-use store::{Access, Digest, LogId, MemoryRunStore, Record, RunKey, RunLogs, RunStore, StoreError};
+use store::{
+    Access, Digest, LogId, MemoryRunStore, OwnerId, Record, RunKey, RunLogs, RunStore, StoreError,
+};
 use testkit::{RunDir, add_script};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 /// The in-memory store, failing one append to `log`: the one at `fail_at`,
 /// counting from 0. A lost reply stores the record, then fails.
@@ -171,4 +177,103 @@ async fn a_lease_write_whose_reply_is_lost_ends_the_lifetime_and_the_run_resumes
 #[tokio::test]
 async fn a_coordinator_write_that_fails_ends_the_lifetime_and_the_run_resumes() {
     a_failed_write_ends_the_lifetime(LogId::Coordinator, 4, false).await;
+}
+
+/// Logs whose resource appends, once armed, land and then stall until the
+/// test resumes them: the caller can be dropped after its record is stored.
+struct StallingLogs {
+    inner:  Arc<dyn RunLogs>,
+    armed:  AtomicBool,
+    landed: Notify,
+    resume: Notify,
+}
+
+#[async_trait::async_trait]
+impl RunLogs for StallingLogs {
+    fn locator(&self) -> String {
+        self.inner.locator()
+    }
+
+    async fn append(&self, log: &LogId, records: &[Record]) -> Result<(), StoreError> {
+        self.inner.append(log, records).await?;
+        if *log == LogId::Resources && self.armed.swap(false, Ordering::SeqCst) {
+            self.landed.notify_one();
+            self.resume.notified().await;
+        }
+        Ok(())
+    }
+
+    async fn read(&self, log: &LogId) -> Result<Vec<Record>, StoreError> {
+        self.inner.read(log).await
+    }
+
+    async fn put_blob(&self, bytes: &[u8]) -> Result<Digest, StoreError> {
+        self.inner.put_blob(bytes).await
+    }
+
+    async fn get_blob(&self, digest: Digest) -> Result<Option<Vec<u8>>, StoreError> {
+        self.inner.get_blob(digest).await
+    }
+}
+
+/// A release aborts a scope's acquire, which can be inside a lease write
+/// whose record has already landed. The write still finishes, so the
+/// release's own record takes the next seq instead of colliding with it.
+#[tokio::test]
+async fn a_lease_write_whose_caller_is_aborted_still_completes() {
+    let memory = MemoryRunStore::new();
+    let key = RunKey::new("aborted-write");
+    let inner = memory
+        .open(&key, Access::Create {
+            owner: OwnerId::mint(),
+        })
+        .await
+        .expect("the run is created");
+    let stalling = Arc::new(StallingLogs {
+        inner,
+        armed: AtomicBool::new(false),
+        landed: Notify::new(),
+        resume: Notify::new(),
+    });
+    let logs: Arc<dyn RunLogs> = stalling.clone();
+    let mut resources = ResourceStore::load(&logs).await.expect("resource store");
+    let scope = ScopeId::new(0);
+    let lease = resources
+        .ensure_record(
+            SandboxAllocationKey {
+                invocation: InvocationId::ROOT,
+                scope:      engine::ScopeIdentity::Declared(scope),
+            },
+            "host",
+            WorkspaceId::scoped(None, scope),
+            RuntimeSpec::default(),
+            None,
+        )
+        .await
+        .expect("reservation")
+        .lease;
+    let ledger = ResourceLedger::new(Arc::new(AsyncMutex::new(resources)));
+
+    stalling.armed.store(true, Ordering::SeqCst);
+    let acquire = tokio::spawn({
+        let ledger = ledger.clone();
+        async move { ledger.allocating(lease, "host", "fingerprint").await }
+    });
+    stalling.landed.notified().await;
+    acquire.abort();
+    assert!(acquire.await.expect_err("aborted").is_cancelled());
+    stalling.resume.notify_one();
+
+    ledger
+        .stopped(lease)
+        .await
+        .expect("the release's write lands");
+    let record = ResourceStore::load(&logs)
+        .await
+        .expect("the log reads")
+        .resolve(lease)
+        .expect("the lease is recorded")
+        .clone();
+    assert_eq!(record.state, LeaseState::Stopped);
+    assert_eq!(record.fingerprint.as_deref(), Some("fingerprint"));
 }
